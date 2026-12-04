@@ -5,6 +5,11 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **LangChain / LangGraph OSS-agent target** (`examples/oss-agent-target/langchain_target_agent.py` + `scripts/oss-agent-e2e-langchain.sh`): the LangChain-native sibling of the OpenAI Agents SDK target. Proxy mode connects to `virbius-mcp-proxy` through the **native** `langchain-mcp-adapters` `MultiServerMCPClient` (the second verified MCP client in the proxy path), and SDK mode drives a real LangGraph ReAct loop over `guard.langchain_tools` plus `virbius-review-sdk`. The upstream/proxy boot was extracted into `scripts/oss-agent-proxy-rig.sh` (shared by the existing proxy e2e and the new one); `scripts/oss-agent-setup.sh` now also installs `langchain-mcp-adapters` / `langchain-openai` / `langgraph`.
+
 ## [1.1.0] - 2026-11-27
 
 ### Changed

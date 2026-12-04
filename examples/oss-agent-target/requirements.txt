@@ -8,6 +8,9 @@
 
 openai-agents>=0.24
 langchain-core>=0.3        # for the LangChain adapter demo (`sdk langchain`)
+langchain-mcp-adapters>=0.3,<0.4  # native MCP client for langchain_target_agent.py (proxy mode)
+langchain-openai           # ChatOpenAI — any OpenAI-compatible endpoint at run time
+langgraph                  # ReAct loop for the LangChain target (`proxy run` / `sdk run`)
 maturin>=1.7,<2.0
 
 # local, editable (installed by scripts/oss-agent-setup.sh):

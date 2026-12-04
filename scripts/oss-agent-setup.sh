@@ -31,8 +31,12 @@ echo "[setup] venv: $VENV (index: $IDX)"
 echo "[setup] building virbius-mcp-python extension (cp311)..."
 ( cd "$ROOT/virbius-mcp-python" && VIRTUAL_ENV="$VENV" "$VENV/bin/maturin" develop --release )
 
-echo "[setup] installing openai-agents + langchain-core + virbius-review-sdk..."
-"$VENV/bin/pip" install -q -i "$IDX" openai-agents langchain-core
+echo "[setup] installing openai-agents + langchain (adapter/agent) + virbius-review-sdk..."
+# langchain-mcp-adapters is the native MCP client used by the LangChain target's
+# proxy mode; langgraph drives its ReAct loop; langchain-openai talks to any
+# OpenAI-compatible endpoint at run time.
+"$VENV/bin/pip" install -q -i "$IDX" openai-agents langchain-core \
+  "langchain-mcp-adapters>=0.3,<0.4" langchain-openai langgraph
 "$VENV/bin/pip" install -q -i "$IDX" -e "$ROOT/virbius-review-sdk"
 
 echo "[setup] verifying imports..."
@@ -40,6 +44,9 @@ echo "[setup] verifying imports..."
 import agents, openai, requests, virbius_review, virbius_mcp_python
 import langchain_core.tools
 from agents.mcp import MCPServerSse
+from langchain_mcp_adapters.client import MultiServerMCPClient
+from langchain_openai import ChatOpenAI
+from langgraph.prebuilt import create_react_agent
 print("ok: agents", agents.__version__, "| openai", openai.__version__, "| virbius_review", virbius_review.__version__)
 PY
 echo "[setup] done."
