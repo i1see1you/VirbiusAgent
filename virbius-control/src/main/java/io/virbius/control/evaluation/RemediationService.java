@@ -14,7 +14,10 @@ import io.virbius.control.service.PublishService;
 import io.virbius.control.service.RolloutService;
 import io.virbius.control.service.RuleService;
 import io.virbius.policy.BindScope;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -36,6 +39,9 @@ import org.springframework.stereotype.Service;
  * 一律经 RolloutService.publish 进入 dry_run（不触碰 canary/full）；变量仅白名单键、
  * {{var}} 只做 JsonNode 叶子级替换；register_tool/egress_allowlist M1 返回 unsupported；
  * evaluation 许可 inactive 时 apply 整体拒绝（Owner 2026-10-23 决策）。
+ *
+ * <p>MVP 台账：按报告记录 apply 结果；dispatch_status 只表示 runtimeSnapshot 的 sync_ack，
+ * 不代表引擎行为已验证，也不会把 finding 标记为 fixed。
  */
 @Service
 public class RemediationService {
@@ -43,6 +49,8 @@ public class RemediationService {
     private static final Logger log = LoggerFactory.getLogger(RemediationService.class);
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final Pattern PLACEHOLDER = Pattern.compile("\\{\\{([a-zA-Z0-9_]+)\\}\\}");
+    private static final Pattern DOMAIN = Pattern.compile(
+            "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+");
     private static final int MAX_ITEMS = 10;
     private static final int LICENSE_INACTIVE_CODE = 40306;
 
@@ -57,18 +65,21 @@ public class RemediationService {
     private final RolloutService rolloutService;
     private final PublishService publishService;
     private final AuditEventIngestor audit;
+    private final RemediationRepository remediationRepository;
 
     public RemediationService(
             EvaluationProxyController proxy,
             RuleService ruleService,
             RolloutService rolloutService,
             PublishService publishService,
-            AuditEventIngestor audit) {
+            AuditEventIngestor audit,
+            RemediationRepository remediationRepository) {
         this.proxy = proxy;
         this.ruleService = ruleService;
         this.rolloutService = rolloutService;
         this.publishService = publishService;
         this.audit = audit;
+        this.remediationRepository = remediationRepository;
     }
 
     public Map<String, Object> preview(String tenantId, String reportId, List<String> riskIds) {
@@ -103,25 +114,144 @@ public class RemediationService {
         JsonNode report = fetchReport(tenantId, reportId);
         Map<String, JsonNode> findings = indexFindings(report);
 
-        List<Map<String, Object>> results = new ArrayList<>();
+        List<Applied> applied = new ArrayList<>();
         boolean anyCreated = false;
         String agentApp = report.path("agent_name").asText("default");
         List<Map<String, Object>> rules = new ArrayList<>(allRuleDetails(tenantId));
         for (ApplyItem item : items) {
+            JsonNode finding = findings.get(item.riskId());
+            JsonNode plan = finding == null ? null : findPlan(finding, item.planId());
             Map<String, Object> result = applyItem(tenantId, reportId, findings, item, agentApp, rules);
-            results.add(result);
+            String appId = item.appId() == null || item.appId().isBlank()
+                    ? agentApp : item.appId().strip();
+            String appIdSource = item.appId() == null || item.appId().isBlank()
+                    ? "report_agent" : "user";
+            applied.add(new Applied(item, finding, plan, result, appId, appIdSource));
             anyCreated |= "created".equals(result.get("status"));
         }
-        if (anyCreated) {
-            try {
-                publishService.runtimeSnapshot(tenantId);
-            } catch (Exception e) {
-                log.warn("publish-snapshot failed after remediation apply: {}", e.toString());
+        String createdDispatch = anyCreated ? dispatchSnapshot(tenantId) : "not_requested";
+
+        List<Map<String, Object>> results = new ArrayList<>();
+        for (Applied a : applied) {
+            Map<String, Object> result = a.result();
+            if (a.finding() != null && a.plan() != null
+                    && !"needs_input".equals(result.get("status"))) {
+                RemediationRepository.Row row = stateRow(tenantId, reportId, a, createdDispatch);
+                result.put("remediation_id", row.remediationId());
+                result.put("app_id", row.appId());
+                result.put("app_id_source", row.appIdSource());
+                result.put("dispatch_status", row.dispatchStatus());
+                if (row.rolloutState() != null) {
+                    result.put("rollout_state", row.rolloutState());
+                }
+                try {
+                    remediationRepository.upsert(row);
+                } catch (Exception e) {
+                    log.warn("remediation state upsert failed: {}", e.toString());
+                    result.put("state_error", firstLine(e.getMessage()));
+                }
             }
+            results.add(result);
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("report_id", reportId);
         out.put("results", results);
+        return out;
+    }
+
+    private record Applied(ApplyItem item, JsonNode finding, JsonNode plan,
+                           Map<String, Object> result, String appId, String appIdSource) {
+    }
+
+    private String dispatchSnapshot(String tenantId) {
+        try {
+            Map<String, Object> snapshot = publishService.runtimeSnapshot(tenantId);
+            Object ack = snapshot == null ? null : snapshot.get("sync_ack");
+            if (ack instanceof Map<?, ?> m) {
+                Object ok = m.get("ok");
+                if (ok instanceof Boolean b) {
+                    return b ? "dispatched" : "failed";
+                }
+                if ("true".equals(String.valueOf(ok)) || "false".equals(String.valueOf(ok))) {
+                    return Boolean.parseBoolean(String.valueOf(ok)) ? "dispatched" : "failed";
+                }
+            }
+            return "unknown";
+        } catch (Exception e) {
+            log.warn("publish-snapshot failed after remediation apply: {}", e.toString());
+            return "failed";
+        }
+    }
+
+    private RemediationRepository.Row stateRow(String tenantId, String reportId, Applied a,
+            String createdDispatch) {
+        Map<String, Object> result = a.result();
+        String status = String.valueOf(result.get("status"));
+        String targetId = text(result.get("rule_id"));
+        if (targetId == null || targetId.isBlank()) {
+            targetId = text(result.get("covered_by"));
+        }
+        String rolloutState = switch (status) {
+            case "created" -> "dry_run";
+            case "skipped_cap" -> "draft";
+            case "skipped_exists", "skipped_covered" -> text(result.get("existing_state"));
+            default -> null;
+        };
+        String dispatch = "created".equals(status) ? createdDispatch : "not_requested";
+        String key = String.join("|", tenantId, reportId, a.item().riskId(),
+                a.item().planId(), a.appId());
+        String remediationId = "rem-" + UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.UTF_8))
+                .toString().replace("-", "").substring(0, 24);
+        return new RemediationRepository.Row(remediationId, tenantId, reportId, a.item().riskId(),
+                a.finding().path("check_id").asText("unknown"), a.item().planId(),
+                a.plan().path("type").asText("create_rule"), a.appId(), a.appIdSource(), targetId,
+                status, rolloutState, dispatch, text(result.get("payload_hash")),
+                text(result.get("error")), actor(), null, null);
+    }
+
+    public Map<String, Object> listRemediations(String tenantId, String reportId) {
+        List<Map<String, Object>> items = new ArrayList<>();
+        for (RemediationRepository.Row row : remediationRepository.list(tenantId, reportId)) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("remediation_id", row.remediationId());
+            item.put("report_id", row.reportId());
+            item.put("risk_id", row.riskId());
+            item.put("check_id", row.checkId());
+            item.put("plan_id", row.planId());
+            item.put("action_type", row.actionType());
+            item.put("app_id", row.appId());
+            item.put("app_id_source", row.appIdSource());
+            item.put("target_id", row.targetId());
+            item.put("apply_status", row.applyStatus());
+            item.put("rollout_state", row.rolloutState());
+            item.put("dispatch_status", row.dispatchStatus());
+            item.put("payload_hash", row.payloadHash());
+            item.put("error", row.error());
+            item.put("requested_by", row.requestedBy());
+            item.put("created_at", row.createdAt());
+            item.put("updated_at", row.updatedAt());
+            String targetState = "none";
+            if (row.targetId() != null && !row.targetId().isBlank()) {
+                try {
+                    Map<String, Object> rule = ruleService.getRule(tenantId, row.targetId());
+                    targetState = "present";
+                    if (rule.get("rollout_state") != null) {
+                        item.put("rollout_state", rule.get("rollout_state"));
+                    }
+                } catch (IllegalArgumentException e) {
+                    targetState = "missing";
+                } catch (BusinessException e) {
+                    targetState = e.getCode() == 404 ? "missing" : "unknown";
+                } catch (Exception e) {
+                    targetState = "unknown";
+                }
+            }
+            item.put("target_state", targetState);
+            items.add(item);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("report_id", reportId);
+        out.put("items", items);
         return out;
     }
 
@@ -171,6 +301,7 @@ public class RemediationService {
             r.put("existing_state", coveredBy.get("rollout_state"));
             r.put("hint", "已有等价规则 " + coveredId + " 在防护中（内容一致）；"
                     + "如需独立观察请到规则页手动复制后修改变量");
+            r.put("payload_hash", hashJson(substituted));
             return r;
         }
         try {
@@ -191,7 +322,9 @@ public class RemediationService {
         audit(tenantId, reportId, item, ruleId,
                 "created".equals(status) ? "created" : "skipped", "none", finding);
         rules.add(createdRuleShadow(substituted, ruleId, appId));
-        return result(item, status, ruleId, error);
+        Map<String, Object> out = result(item, status, ruleId, error);
+        out.put("payload_hash", hashJson(substituted));
+        return out;
     }
 
     private UpsertRuleRequest buildUpsert(JsonNode payload, String ruleId, String appId) {
@@ -258,13 +391,43 @@ public class RemediationService {
                     || value.indexOf('\0') >= 0) {
                 return new Resolved(null, "变量 " + name + " 含非法字符或超长", true);
             } else {
-                values.put(name, value);
+                try {
+                    values.put(name, validateVarValue(name, value,
+                            vars.path(name).path("format").asText(null)));
+                } catch (IllegalArgumentException e) {
+                    return new Resolved(null, e.getMessage(), true);
+                }
             }
         }
         if (!unresolved.isEmpty()) {
             return new Resolved(null, "缺少变量值: " + String.join(", ", unresolved), false);
         }
         return new Resolved(values, null, false);
+    }
+
+    private static String validateVarValue(String name, String value, String format) {
+        if (format == null || format.isBlank()) {
+            return value;
+        }
+        return switch (format) {
+            case "regex" -> {
+                try {
+                    Pattern.compile(value);
+                    yield value;
+                } catch (Exception e) {
+                    throw new IllegalArgumentException("变量 " + name + " 非法 regex: "
+                            + firstLine(e.getMessage()));
+                }
+            }
+            case "domain" -> {
+                String domain = value.toLowerCase();
+                if (!DOMAIN.matcher(domain).matches()) {
+                    throw new IllegalArgumentException("变量 " + name + " 非法 domain: " + value);
+                }
+                yield domain;
+            }
+            default -> throw new IllegalArgumentException("变量 " + name + " format 非法: " + format);
+        };
     }
 
     /** 替换后形态校验：body.pattern 可编译；keywords 项非空无空白。 */
@@ -503,14 +666,25 @@ public class RemediationService {
             v.put("hint", spec.path("hint").asText(null));
             v.put("default_value", spec.path("default_value").asText(null));
             v.put("danger", spec.path("danger").asText("none"));
+            v.put("format", spec.path("format").asText(null));
             String bound = plan.path("bound_vars").path(e.getKey()).asText(null);
+            String candidate = null;
             if (bound != null) {
                 v.put("bound_value", bound);
-                previewValues.put(e.getKey(), bound);
+                candidate = bound;
             } else if (spec.hasNonNull("default_value")) {
-                previewValues.put(e.getKey(), spec.path("default_value").asText());
+                candidate = spec.path("default_value").asText();
             } else {
                 unresolved.add(e.getKey());
+            }
+            if (candidate != null) {
+                try {
+                    previewValues.put(e.getKey(), validateVarValue(e.getKey(), candidate,
+                            spec.path("format").asText(null)));
+                } catch (IllegalArgumentException ex) {
+                    unresolved.add(e.getKey());
+                    v.put("format_error", ex.getMessage());
+                }
             }
             vars.put(e.getKey(), v);
         });
@@ -655,6 +829,27 @@ public class RemediationService {
             audit.ingestEvent(event);
         } catch (Exception e) {
             log.warn("remediation audit ingest failed: {}", e.toString());
+        }
+    }
+
+    private static String actor() {
+        var principal = ApiKeyAuthContext.current();
+        if (principal == null) {
+            return null;
+        }
+        return principal.label() != null ? principal.label() : principal.credentialId();
+    }
+
+    private static String text(Object value) {
+        return value == null ? null : String.valueOf(value);
+    }
+
+    private static String hashJson(JsonNode value) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(JSON.writeValueAsBytes(value)));
+        } catch (Exception e) {
+            return null;
         }
     }
 

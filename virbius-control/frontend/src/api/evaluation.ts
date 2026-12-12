@@ -11,6 +11,8 @@ export interface EvaluationSummary {
   info: number;
   risk_score: number;
   grade: string;
+  by_kind?: Record<string, number> | null;
+  adjudication_version?: string | null;
 }
 
 export interface ReportMeta {
@@ -74,6 +76,8 @@ export interface RemediationVarSpec {
   default_value?: string;
   danger?: string;
   bound_value?: string;
+  format?: 'regex' | 'domain' | string;
+  format_error?: string;
 }
 
 export interface RemediationPlanPreview {
@@ -118,11 +122,44 @@ export interface RemediationResultItem {
   hint?: string;
   existing_state?: string;
   covered_by?: string;
+  remediation_id?: string;
+  app_id?: string;
+  app_id_source?: 'user' | 'report_agent';
+  rollout_state?: string;
+  dispatch_status?: 'not_requested' | 'pending' | 'dispatched' | 'failed' | 'unknown';
+  payload_hash?: string;
+  state_error?: string;
 }
 
 export interface RemediationApplyResponse {
   report_id: string;
   results: RemediationResultItem[];
+}
+
+export interface EvaluationRemediationItem {
+  remediation_id: string;
+  report_id: string;
+  risk_id: string;
+  check_id: string;
+  plan_id: string;
+  action_type: string;
+  app_id: string;
+  app_id_source?: 'user' | 'report_agent';
+  target_id?: string | null;
+  apply_status: string;
+  rollout_state?: string | null;
+  dispatch_status?: 'not_requested' | 'pending' | 'dispatched' | 'failed' | 'unknown';
+  payload_hash?: string | null;
+  error?: string | null;
+  requested_by?: string | null;
+  target_state: 'none' | 'present' | 'missing' | 'unknown';
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface EvaluationRemediationList {
+  report_id: string;
+  items: EvaluationRemediationItem[];
 }
 
 export interface RescanResult {
@@ -324,6 +361,10 @@ export function remediationApply(
     method: 'POST',
     body: JSON.stringify({ items })
   });
+}
+
+export function remediationList(reportId: string): Promise<EvaluationRemediationList> {
+  return admin(`/evaluation/reports/${encodeURIComponent(reportId)}/remediations`);
 }
 
 export function createScan(body: ScanRequest): Promise<ScanReport> {

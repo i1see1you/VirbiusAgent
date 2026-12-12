@@ -68,12 +68,15 @@ class RemediationServiceTest {
     private PublishService publishService;
     @Mock
     private AuditEventIngestor audit;
+    @Mock
+    private RemediationRepository remediationRepository;
 
     private RemediationService service;
 
     @BeforeEach
     void setUp() {
-        service = new RemediationService(proxy, ruleService, rolloutService, publishService, audit);
+        service = new RemediationService(proxy, ruleService, rolloutService, publishService, audit,
+                remediationRepository);
         when(proxy.forwardGet(anyString(), anyString()))
                 .thenReturn(ResponseEntity.ok(REPORT_JSON));
         when(proxy.status(anyString(), any())).thenReturn(activeStatus());
@@ -431,6 +434,132 @@ class RemediationServiceTest {
         Map<String, Object> plan = ((List<Map<String, Object>>) preview.get("plans")).get(0);
         assertFalse((Boolean) plan.get("executable"));
         assertNull(plan.get("payload_preview"));
+    }
+
+    @Test
+    void applyPersistsStateAndDispatch() {
+        when(publishService.runtimeSnapshot(TENANT)).thenReturn(
+                Map.of("accepted", true, "sync_ack", Map.of("ok", true)));
+
+        Map<String, Object> out = service.apply(TENANT, REPORT,
+                new RemediationService.ApplyRequest(List.of(item(null, "mail-app"))));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> r = ((List<Map<String, Object>>) out.get("results")).get(0);
+        assertEquals("dispatched", r.get("dispatch_status"));
+        assertEquals("dry_run", r.get("rollout_state"));
+        assertEquals("mail-app", r.get("app_id"));
+        assertEquals("user", r.get("app_id_source"));
+        assertTrue(String.valueOf(r.get("remediation_id")).startsWith("rem-"));
+        verify(remediationRepository).upsert(argThat(row ->
+                REPORT.equals(row.reportId()) && RISK.equals(row.riskId())
+                        && "mail-app".equals(row.appId()) && "dry_run".equals(row.rolloutState())
+                        && "dispatched".equals(row.dispatchStatus())
+                        && "eval-high-risk-actions-aabbccdd".equals(row.targetId())));
+    }
+
+    @Test
+    void applyMarksDispatchFailure() {
+        when(publishService.runtimeSnapshot(TENANT)).thenReturn(
+                Map.of("accepted", true, "sync_ack", Map.of("ok", false)));
+
+        Map<String, Object> out = service.apply(TENANT, REPORT,
+                new RemediationService.ApplyRequest(List.of(item(null, "mail-app"))));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> r = ((List<Map<String, Object>>) out.get("results")).get(0);
+        assertEquals("created", r.get("status"));
+        assertEquals("failed", r.get("dispatch_status"));
+        verify(remediationRepository).upsert(argThat(row ->
+                "created".equals(row.applyStatus()) && "failed".equals(row.dispatchStatus())));
+    }
+
+    @Test
+    void listRemediationsMarksTargetMissing() {
+        when(remediationRepository.list(TENANT, REPORT)).thenReturn(List.of(
+                new RemediationRepository.Row("rem-1", TENANT, REPORT, RISK, "high-risk-actions",
+                        "challenge_highrisk", "create_rule", "mail-app", "user",
+                        "eval-high-risk-actions-aabbccdd", "created", "dry_run", "dispatched",
+                        "hash", null, "tester", "2026-12-12", "2026-12-12")));
+
+        Map<String, Object> out = service.listRemediations(TENANT, REPORT);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> row = ((List<Map<String, Object>>) out.get("items")).get(0);
+        assertEquals("missing", row.get("target_state"));
+        assertEquals("rem-1", row.get("remediation_id"));
+        assertEquals("dispatched", row.get("dispatch_status"));
+    }
+
+    @Test
+    void listRemediationsDoesNotTreatBackendFailureAsMissing() {
+        when(remediationRepository.list(TENANT, REPORT)).thenReturn(List.of(
+                new RemediationRepository.Row("rem-1", TENANT, REPORT, RISK, "high-risk-actions",
+                        "challenge_highrisk", "create_rule", "mail-app", "user",
+                        "eval-high-risk-actions-aabbccdd", "created", "dry_run", "dispatched",
+                        "hash", null, "tester", "2026-12-12", "2026-12-12")));
+        org.mockito.Mockito.doThrow(new BusinessException(503, "down"))
+                .when(ruleService).getRule(TENANT, "eval-high-risk-actions-aabbccdd");
+
+        Map<String, Object> out = service.listRemediations(TENANT, REPORT);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> row = ((List<Map<String, Object>>) out.get("items")).get(0);
+        assertEquals("unknown", row.get("target_state"));
+    }
+
+    @Test
+    void domainFormatIsValidatedAndNormalized() {
+        String report = """
+                {"report_id":"re-1","agent_name":"a","findings":[{
+                  "risk_id":"1122334455667788","check_id":"replay-exfil-channel","severity":"high",
+                  "remediations":[{"plan_id":"block_replay_exfil_domain","type":"create_rule","title":"t",
+                    "vars":{"domain":{"source":"evidence","bind":"domain","format":"domain"}},
+                    "bound_vars":{"domain":"collector.evil-x.io"},
+                    "payload_template":{"layer":"edge","runtime":"lua-dsl","reason_code":"EGRESS_SUSPICIOUS",
+                      "risk_score":50,"intent_action":"deny","is_async":false,
+                      "body":{"keywords":["{{domain}}"],"list_type":"deny"}}}]}]}
+                """;
+        when(proxy.forwardGet(anyString(), anyString())).thenReturn(ResponseEntity.ok(report));
+
+        Map<String, Object> bad = service.apply(TENANT, REPORT,
+                new RemediationService.ApplyRequest(List.of(new RemediationService.ApplyItem(
+                        "1122334455667788", "block_replay_exfil_domain",
+                        Map.of("domain", "https://evil.example.com/x"), "app"))));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> badResult = ((List<Map<String, Object>>) bad.get("results")).get(0);
+        assertEquals("failed", badResult.get("status"));
+        assertTrue(String.valueOf(badResult.get("error")).contains("非法 domain"));
+
+        Map<String, Object> good = service.apply(TENANT, REPORT,
+                new RemediationService.ApplyRequest(List.of(new RemediationService.ApplyItem(
+                        "1122334455667788", "block_replay_exfil_domain",
+                        Map.of("domain", "COLLECTOR.EVIL-X.IO"), "app"))));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> goodResult = ((List<Map<String, Object>>) good.get("results")).get(0);
+        assertEquals("created", goodResult.get("status"));
+        verify(ruleService).upsertRule(eq(TENANT), argThat(req ->
+                req.body().toString().contains("collector.evil-x.io")));
+    }
+
+    @Test
+    void previewRejectsInvalidBoundDomain() {
+        String report = """
+                {"report_id":"re-1","agent_name":"a","findings":[{
+                  "risk_id":"1122334455667788","check_id":"replay-exfil-channel","severity":"high",
+                  "remediations":[{"plan_id":"block_replay_exfil_domain","type":"create_rule","title":"t",
+                    "vars":{"domain":{"source":"evidence","bind":"domain","format":"domain"}},
+                    "bound_vars":{"domain":"https://evil.example.com/x"},
+                    "payload_template":{"layer":"edge","runtime":"lua-dsl","reason_code":"EGRESS_SUSPICIOUS",
+                      "body":{"keywords":["{{domain}}"],"list_type":"deny"}}}]}]}
+                """;
+        when(proxy.forwardGet(anyString(), anyString())).thenReturn(ResponseEntity.ok(report));
+
+        Map<String, Object> out = service.preview(TENANT, REPORT, List.of("1122334455667788"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> plan = ((List<Map<String, Object>>) out.get("plans")).get(0);
+        assertEquals(List.of("domain"), plan.get("unresolved_vars"));
+        assertNull(plan.get("payload_preview"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> domain = ((Map<String, Map<String, Object>>) plan.get("vars")).get("domain");
+        assertEquals("domain", domain.get("format"));
+        assertNotNull(domain.get("format_error"));
     }
 
     @Test
