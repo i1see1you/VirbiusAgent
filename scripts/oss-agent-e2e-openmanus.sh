@@ -58,7 +58,19 @@ my_cleanup() {
 trap my_cleanup EXIT INT TERM
 
 CTRL="http://127.0.0.1:${CONTROL_PORT}/api/v1"
-EVAL="http://127.0.0.1:$EVAL_PORT/api/v1"
+
+pick_eval_jar() {
+  local f newest=""
+  for f in "$ROOT"/virbius-evaluation/target/virbius-evaluation-*.jar; do
+    [ -f "$f" ] || continue
+    case "$f" in *original*) continue ;; esac
+    if [ -z "$newest" ] || [ "$f" -nt "$newest" ]; then
+      newest=$f
+    fi
+  done
+  [ -n "$newest" ] || return 1
+  printf '%s\n' "$newest"
+}
 
 # ── OpenManus 源码（未提供则浅克隆到工作区） ──
 if [ -z "${OPENMANUS_DIR:-}" ]; then
@@ -90,7 +102,7 @@ check "$([ "$CODE" = "200" ] && echo 1 || echo 0)" "[1] 诊断 settings/test →
 
 # ---------- 起 virbius-evaluation（独立 store + scan-root 覆盖 OpenManus 目录） ----------
 info "[1b] 启动 virbius-evaluation（VE_SCAN_ROOT=${SCAN_ROOT}）"
-EVAL_JAR=$(ls -t "$ROOT/virbius-evaluation/target/virbius-evaluation-"*.jar 2>/dev/null | grep -v original | head -1 || true)
+EVAL_JAR=$(pick_eval_jar || true)
 [ -f "$EVAL_JAR" ] || { red "evaluation jar 缺失，先构建 virbius-evaluation"; exit 2; }
 VE_STORE_DIR="$OA_WORK/eval-store" VE_OSV=false VE_API_TOKEN="$EVALTOK" \
   VE_SCAN_ROOT="${SCAN_ROOT}" SERVER_PORT="$EVAL_PORT" \

@@ -102,18 +102,28 @@ api_c() { # $1=method $2=url $3=body(opt) $4=out  （评估侧需 Bearer；控�
   fi
 }
 pick_ctrl_jar() {
-  local f
-  for f in $(ls -t "$CTRL_DIR"/target/virbius-control-*.jar 2>/dev/null); do
+  local f newest=""
+  for f in "$CTRL_DIR"/target/virbius-control-*.jar; do
     [ -f "$f" ] || continue
     case "$f" in *-sources.jar|*.jar.original) continue ;; esac
-    printf '%s\n' "$f"
-    return 0
+    if [ -z "$newest" ] || [ "$f" -nt "$newest" ]; then
+      newest=$f
+    fi
   done
-  return 1
+  [ -n "$newest" ] || return 1
+  printf '%s\n' "$newest"
 }
 pick_eval_jar() {
-  ls -t "$EVAL_DIR"/target/virbius-evaluation-*.jar 2>/dev/null \
-    | grep -v original | head -1
+  local f newest=""
+  for f in "$EVAL_DIR"/target/virbius-evaluation-*.jar; do
+    [ -f "$f" ] || continue
+    case "$f" in *original*) continue ;; esac
+    if [ -z "$newest" ] || [ "$f" -nt "$newest" ]; then
+      newest=$f
+    fi
+  done
+  [ -n "$newest" ] || return 1
+  printf '%s\n' "$newest"
 }
 
 info "===== 一键处置（M1-min）控制面全流程集成测试 ====="
