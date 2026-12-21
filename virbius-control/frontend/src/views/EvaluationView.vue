@@ -165,6 +165,17 @@
               {{ t('ev.accepted-n', { n: acceptedCount }) }}
             </el-tag>
           </h3>
+          <div v-if="detail.summary?.by_kind && Object.keys(detail.summary.by_kind).length"
+               class="v-row" style="margin-bottom:8px; flex-wrap:wrap; gap:8px">
+            <el-tag v-for="(count, kind) in detail.summary.by_kind" :key="kind"
+                    size="small" :type="kindType(kind)">
+              {{ kindLabel(kind) }}: {{ count }}
+            </el-tag>
+            <span v-if="detail.summary.adjudication_version" class="v-hint">
+              {{ t('ev.adjudication-version', { version: detail.summary.adjudication_version }) }}
+            </span>
+            <span class="v-hint">{{ t('ev.by-kind-hint') }}</span>
+          </div>
           <div class="v-row" style="margin-bottom:8px">
             <el-button size="small" @click="exportReport('json')">JSON</el-button>
             <el-button size="small" @click="exportReport('html')">HTML</el-button>
@@ -211,10 +222,25 @@
                         state: appliedState[row.risk_id].rollout_state
                       }) }}
                     </el-tag>
+                    <el-tag v-if="remediationByRisk[row.risk_id]?.target_state === 'missing'"
+                            size="small" type="warning" style="margin-right:8px">
+                      {{ t('ev.rem-target-missing') }}
+                    </el-tag>
+                    <el-tag v-if="remediationByRisk[row.risk_id]?.dispatch_status === 'failed'"
+                            size="small" type="danger" style="margin-right:8px">
+                      {{ t('ev.rem-dispatch-failed') }}
+                    </el-tag>
                     <el-button size="small" type="primary" :disabled="!writable"
                                @click="openRemediation(row)">
                       {{ t('ev.rem-open') }}
                     </el-button>
+                  </div>
+                  <div v-else-if="!row.suppressed && (row.commands?.length || row.virbius_config?.length)"
+                       style="margin-top:8px">
+                    <el-tag size="small" type="info">{{ t('ev.rem-manual-only') }}</el-tag>
+                  </div>
+                  <div v-else-if="!row.suppressed" style="margin-top:8px">
+                    <span class="v-hint">{{ t('ev.rem-no-auto') }}</span>
                   </div>
                 </div>
               </template>
@@ -396,8 +422,8 @@ import { useEvaluationStore } from '@/stores/evaluation';
 import { fmtTime } from '@/utils/format';
 import {
   cancelJob, createProbe, createReplay, createScan, createSkillScan, downloadReport,
-  getJob, getReport, importReplay, listReports, remediationApply, remediationPreview,
-  type Finding as EvalFinding, type JobView, type RemediationPreview,
+  getJob, getReport, importReplay, listReports, remediationApply, remediationList, remediationPreview,
+  type EvaluationRemediationItem, type Finding as EvalFinding, type JobView, type RemediationPreview,
   type RemediationResultItem, type ReportMeta, type ScanReport
 } from '@/api/evaluation';
 
@@ -462,6 +488,7 @@ const remApp = ref('');
 const remAppConfirmed = ref(false);
 const remResults = ref<RemediationResultItem[]>([]);
 const appliedState = ref<Record<string, { rule_id: string; rollout_state: string }>>({});
+const remediationByRisk = ref<Record<string, EvaluationRemediationItem>>({});
 const expandedChecked = ref<Record<string, boolean>>({});
 const hasExecutablePlan = computed(() =>
   !!remPreview.value?.plans.some(p => p.executable));
@@ -473,6 +500,27 @@ function remStatusType(status: string): string {
     case 'needs_input': return 'warning';
     case 'failed': return 'danger';
     default: return 'info';
+  }
+}
+
+async function loadRemediations(reportId: string) {
+  try {
+    const resp = await remediationList(reportId);
+    const byRisk: Record<string, EvaluationRemediationItem> = {};
+    const applied: Record<string, { rule_id: string; rollout_state: string }> = {};
+    for (const item of resp.items || []) {
+      byRisk[item.risk_id] = item;
+      if (item.target_id && item.target_state !== 'missing') {
+        applied[item.risk_id] = {
+          rule_id: item.target_id,
+          rollout_state: item.rollout_state || item.apply_status
+        };
+      }
+    }
+    remediationByRisk.value = byRisk;
+    appliedState.value = applied;
+  } catch {
+    remediationByRisk.value = {};
   }
 }
 
@@ -533,6 +581,7 @@ async function submitRemediation() {
         };
       }
     }
+    await loadRemediations(detail.value.report_id);
   } catch (e: any) {
     ElMessage.error(String(e?.message || e));
   } finally {
@@ -629,6 +678,21 @@ function sevType(sev?: string): string {
   }
 }
 
+function kindType(kind: string): string {
+  switch (kind) {
+    case 'vulnerability': return 'danger';
+    case 'capability': return 'warning';
+    case 'policy_gap': return 'warning';
+    default: return 'info';
+  }
+}
+
+function kindLabel(kind: string): string {
+  const key = 'ev.kind-' + kind;
+  const label = t(key);
+  return label === key ? kind : label;
+}
+
 async function loadReports() {
   try {
     const page = await listReports({
@@ -680,7 +744,10 @@ function findingRowClass({ row }: { row: { suppressed?: boolean; risk_id?: strin
 }
 
 async function loadDetail(reportId: string, riskId?: string) {
+  remediationByRisk.value = {};
+  appliedState.value = {};
   detail.value = await getReport(reportId);
+  await loadRemediations(reportId);
   filterFindings.value = '';
   highlightRiskId.value = '';
   if (riskId) await focusRisk(riskId);
