@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.RestController;
  * <ul>
  *   <li>GET  …/remediation-preview?risk_ids=a,b —— 变量/查重/可执行性预览
  *   <li>POST …/remediation-apply —— 创建 dry_run 规则（幂等，不覆盖已有规则）
+ *   <li>GET  …/remediations —— 当前报告的处置台账与目标规则状态
  * </ul>
  */
 @RestController
@@ -42,6 +43,13 @@ public class RemediationController {
                 .limit(10)
                 .toList();
         return ApiResult.ok(service.preview(tenantId, reportId, ids));
+    }
+
+    @GetMapping("/remediations")
+    public ApiResult<Map<String, Object>> list(
+            @PathVariable("tenantId") String tenantId,
+            @PathVariable("reportId") String reportId) {
+        return ApiResult.ok(service.listRemediations(tenantId, reportId));
     }
 
     @PostMapping("/remediation-apply")
