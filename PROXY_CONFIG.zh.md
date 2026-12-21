@@ -117,8 +117,8 @@ Proxy 启动时按以下顺序查找配置文件，找到第一个即加载：
 
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `high_risk_fail_closed` | bool | `true` | 高风险工具 Engine 不可用时拒绝 |
-| `low_risk_fail_open` | bool | `false` | 低风险工具 Engine 不可用时拒绝 |
+| `high_risk_fail_closed` | bool | `true` | 高风险工具 Engine 不可用时拒绝（优先于 `low_risk_fail_open`） |
+| `low_risk_fail_open` | bool | `false` | 低风险工具在 Engine 不可用且 `sandbox_type == "none"` 时放行 |
 | `engine_timeout_ms` | u64 | `10000` | Engine 调用超时（毫秒） |
 
 **`[security.output_review]` — 工具输出安全审查：**
@@ -143,6 +143,11 @@ Proxy 启动时按以下顺序查找配置文件，找到第一个即加载：
 | `kafka_brokers` | string | `""` | Kafka broker 列表，逗号分隔 |
 | `kafka_topic` | string | `"virbius-audit-events"` | Kafka topic 名称 |
 | `sample_rate` | f64 | `1.0` | 采样率 `0.0`~`1.0`（仅对 `allow` 事件生效） |
+| `wal_dir` | string | `""` | 本地 JSONL 审计 WAL 目录。留空关闭 WAL；启用时要求 Kafka 审计后端 |
+| `wal_max_bytes` | u64 | `1073741824` | WAL 总容量上限，达到后施加背压 |
+| `wal_retention_secs` | u64 | `86400` | 已处理且关闭的 WAL 分段在回收前的保留时间 |
+
+配置 `wal_dir` 后，所有审计事件先写入本地 JSONL WAL，再投递 Kafka。Kafka 采样决定随记录持久化：被采样跳过的 `allow` 仍保留在本地 WAL，`block`/`deny` 始终投递。WAL 默认每 5 秒 group commit 同步一次；进程崩溃可恢复已写入记录，但断电可能丢失最近最多 5 秒未同步事件。WAL 容量耗尽时采用背压而非静默丢弃；生产环境应将 `wal_dir` 挂载到持久卷。
 
 ---
 
@@ -219,6 +224,9 @@ export VIRBIUS_UPSTREAMS='[{"name":"fs","url":"http://localhost:8001","sse_path"
 | `VIRBIUS_AUDIT_BACKEND` | `audit.backend` |
 | `VIRBIUS_AUDIT_KAFKA_BROKERS` | `audit.kafka_brokers` |
 | `VIRBIUS_AUDIT_KAFKA_TOPIC` | `audit.kafka_topic` |
+| `VIRBIUS_AUDIT_WAL_DIR` | `audit.wal_dir` |
+| `VIRBIUS_AUDIT_WAL_MAX_BYTES` | `audit.wal_max_bytes` |
+| `VIRBIUS_AUDIT_WAL_RETENTION_SECS` | `audit.wal_retention_secs` |
 
 #### Kafka SASL（P0）
 
@@ -434,8 +442,9 @@ backend == "kafka" 且 kafka_brokers 非空
 | **Topic** | `virbius-audit-events` / `virbius-trace-events` |
 | **认证** | 由 broker 配置决定（SASL/SSL，见上方 Kafka SASL） |
 | **消息 Key** | `tenant_id`（用于分区路由） |
-| **容错** | `message.timeout.ms=5000`，断线自动重连 |
-| **队列缓冲** | 512（audit） / 1024（trace） |
+| **容错** | `message.timeout.ms=5000`，断线自动重连；配置 `audit.wal_dir` 后使用 WAL 缓冲/重放，broker 侧 `acks=all` + 幂等 producer |
+| **队列缓冲** | 512（audit，未启用 WAL 时的内存队列） / 1024（trace） |
+| **审计 WAL** | 本地 JSONL 分段；5 秒 group commit；处理位点 checkpoint；被采样跳过的 allow 保留在本地 |
 
 > Redis Stream 后端已移除；`audit.redis_url` 仍作为策略订阅 / delegated 快照的共享默认端点保留。
 

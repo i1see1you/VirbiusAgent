@@ -51,6 +51,9 @@ async fn main() {
         "virbius-mcp-proxy starting (transport={})",
         cfg.proxy.listen
     );
+    if !cfg.security.failover.high_risk_fail_closed {
+        warn!("security.failover.high_risk_fail_closed=false: high-risk tools may fail open when the engine is unavailable");
+    }
 
     // Egress allowed hosts. License allowed_hosts is not wired yet; demo sets
     // VIRBIUS_EGRESS_HOSTS=wiki.internal,mail.internal. Empty list denies all.
@@ -111,6 +114,30 @@ async fn main() {
     let session_mgr = Arc::new(session_mgr_inner);
 
     // Create audit sink (Kafka only; Redis Stream has been removed)
+    let audit_wal = if cfg.audit.wal_dir.trim().is_empty() {
+        None
+    } else {
+        if !cfg.audit_use_kafka() {
+            error!("audit.wal_dir requires the Kafka audit backend");
+            std::process::exit(2);
+        }
+        match virbius_mcp_proxy::audit_wal::AuditWal::open(
+            virbius_mcp_proxy::audit_wal::AuditWalConfig::new(
+                &cfg.audit.wal_dir,
+                cfg.audit.wal_max_bytes,
+                cfg.audit.wal_retention_secs,
+            ),
+        ) {
+            Ok(wal) => {
+                info!(dir = %cfg.audit.wal_dir, "audit JSONL WAL enabled");
+                Some(wal)
+            }
+            Err(error) => {
+                error!(%error, "audit WAL initialization failed");
+                std::process::exit(2);
+            }
+        }
+    };
     let audit_backend = if cfg.audit_use_kafka() {
         info!("audit backend: kafka (topic={})", cfg.audit.kafka_topic);
         AuditBackend::Kafka {
@@ -120,7 +147,11 @@ async fn main() {
     } else {
         AuditBackend::Disabled
     };
-    let audit = Arc::new(AuditSink::new(audit_backend, cfg.audit.sample_rate));
+    let audit = Arc::new(AuditSink::new(
+        audit_backend,
+        cfg.audit.sample_rate,
+        audit_wal,
+    ));
 
     // Create trace collector (Kafka only)
     let trace_backend = if cfg.trace_use_kafka() {

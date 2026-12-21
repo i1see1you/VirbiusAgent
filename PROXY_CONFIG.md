@@ -125,8 +125,8 @@ is shared across clients of the same tenant.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `high_risk_fail_closed` | bool | `true` | Deny high-risk tools when Engine is unavailable |
-| `low_risk_fail_open` | bool | `false` | Deny low-risk tools when Engine is unavailable |
+| `high_risk_fail_closed` | bool | `true` | Deny high-risk tools when Engine is unavailable (takes precedence over `low_risk_fail_open`) |
+| `low_risk_fail_open` | bool | `false` | Allow low-risk tools when Engine is unavailable and `sandbox_type == "none"` |
 | `engine_timeout_ms` | u64 | `10000` | Engine call timeout in milliseconds |
 
 **`[security.output_review]` — Tool Output Safety Review:**
@@ -151,6 +151,11 @@ Records audit events for each tool call decision (allow / block / challenge).
 | `kafka_brokers` | string | `""` | Comma-separated Kafka broker list |
 | `kafka_topic` | string | `"virbius-audit-events"` | Kafka topic name |
 | `sample_rate` | f64 | `1.0` | Sampling rate `0.0`–`1.0` (only applies to `allow` events) |
+| `wal_dir` | string | `""` | Local JSONL audit WAL directory. Empty disables WAL; requires the Kafka audit backend |
+| `wal_max_bytes` | u64 | `1073741824` | Total WAL capacity before backpressure |
+| `wal_retention_secs` | u64 | `86400` | Retention for processed, closed WAL segments before reclaim |
+
+When `wal_dir` is set, every audit event is appended to a local JSONL WAL before Kafka delivery. The Kafka sampling decision is persisted with the record, so sampled-out allows remain in the local WAL while blocks/denies are always delivered. WAL data is synced with a 5-second group commit; process crashes can recover written records, while power loss can lose up to the last 5 seconds of unsynced events. WAL capacity exhaustion applies backpressure instead of silently dropping events; mount `wal_dir` on a persistent volume for restart durability.
 
 ---
 
@@ -227,6 +232,9 @@ export VIRBIUS_UPSTREAMS='[{"name":"fs","url":"http://localhost:8001","sse_path"
 | `VIRBIUS_AUDIT_BACKEND` | `audit.backend` |
 | `VIRBIUS_AUDIT_KAFKA_BROKERS` | `audit.kafka_brokers` |
 | `VIRBIUS_AUDIT_KAFKA_TOPIC` | `audit.kafka_topic` |
+| `VIRBIUS_AUDIT_WAL_DIR` | `audit.wal_dir` |
+| `VIRBIUS_AUDIT_WAL_MAX_BYTES` | `audit.wal_max_bytes` |
+| `VIRBIUS_AUDIT_WAL_RETENTION_SECS` | `audit.wal_retention_secs` |
 
 #### Kafka SASL (P0)
 
@@ -443,8 +451,9 @@ otherwise
 | **Topic** | `virbius-audit-events` / `virbius-trace-events` |
 | **Authentication** | Determined by broker config (SASL/SSL, see Kafka SASL above) |
 | **Message Key** | `tenant_id` (for partition routing) |
-| **Fault Tolerance** | `message.timeout.ms=5000`, auto-reconnect |
-| **Queue Buffer** | 512 (audit) / 1024 (trace) |
+| **Fault Tolerance** | `message.timeout.ms=5000`, auto-reconnect; with `audit.wal_dir`, WAL buffering/replay with broker `acks=all` and idempotent producer |
+| **Queue Buffer** | 512 (audit, in-memory when WAL disabled) / 1024 (trace) |
+| **Audit WAL** | Local JSONL segments; 5s group commit; processed checkpoint; sampled-out allows retained locally |
 
 > The Redis Stream backend has been removed; `audit.redis_url` is retained only as the shared default endpoint for the policy subscription / delegated snapshot.
 

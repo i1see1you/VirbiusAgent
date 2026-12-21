@@ -943,6 +943,9 @@ async fn handle_tools_call(
             let reason = mem_result
                 .block_reason
                 .unwrap_or_else(|| "memory_write_blocked".into());
+            pipeline
+                .audit_tool_call(&session, &original_tool_name, "block", None, Some(&reason))
+                .await;
             return Some(jsonrpc_error_simple(
                 VirbiusErrorCode::MemoryWriteBlocked,
                 id.clone(),
@@ -964,6 +967,15 @@ async fn handle_tools_call(
                     let reason = resp
                         .block_reason
                         .unwrap_or_else(|| "prompt_injection_detected".into());
+                    pipeline
+                        .audit_tool_call(
+                            &session,
+                            &original_tool_name,
+                            "block",
+                            None,
+                            Some(&reason),
+                        )
+                        .await;
                     return Some(jsonrpc_error_simple(
                         VirbiusErrorCode::MemoryWriteBlocked,
                         id.clone(),
@@ -976,13 +988,17 @@ async fn handle_tools_call(
                 Err(e) => {
                     // Engine unavailable — fail-closed for memory writes
                     warn!("memory check failed (engine unavailable): {}", e);
+                    let reason = "fail_closed:engine_unavailable";
+                    pipeline
+                        .audit_tool_call(&session, &original_tool_name, "block", None, Some(reason))
+                        .await;
                     return Some(jsonrpc_error_simple(
                         VirbiusErrorCode::MemoryWriteBlocked,
                         id.clone(),
                         &original_tool_name,
                         &session.trace_id,
                         session.session_risk_score,
-                        Some("fail_closed:engine_unavailable"),
+                        Some(reason),
                     ));
                 }
                 _ => {

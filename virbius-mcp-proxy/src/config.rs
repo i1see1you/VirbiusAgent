@@ -753,6 +753,12 @@ pub struct AuditSection {
     pub kafka_topic: String,
     #[serde(default = "default_sample_rate")]
     pub sample_rate: f64,
+    #[serde(default)]
+    pub wal_dir: String,
+    #[serde(default = "default_audit_wal_max_bytes")]
+    pub wal_max_bytes: u64,
+    #[serde(default = "default_audit_wal_retention_secs")]
+    pub wal_retention_secs: u64,
 }
 
 fn default_audit_kafka_topic() -> String {
@@ -763,6 +769,14 @@ fn default_sample_rate() -> f64 {
     1.0
 }
 
+fn default_audit_wal_max_bytes() -> u64 {
+    1024 * 1024 * 1024
+}
+
+fn default_audit_wal_retention_secs() -> u64 {
+    24 * 60 * 60
+}
+
 impl Default for AuditSection {
     fn default() -> Self {
         Self {
@@ -771,6 +785,9 @@ impl Default for AuditSection {
             kafka_brokers: String::new(),
             kafka_topic: default_audit_kafka_topic(),
             sample_rate: default_sample_rate(),
+            wal_dir: String::new(),
+            wal_max_bytes: default_audit_wal_max_bytes(),
+            wal_retention_secs: default_audit_wal_retention_secs(),
         }
     }
 }
@@ -877,6 +894,19 @@ impl ProxyConfig {
         }
         if let Ok(v) = std::env::var("VIRBIUS_AUDIT_KAFKA_TOPIC") {
             cfg.audit.kafka_topic = v;
+        }
+        if let Ok(v) = std::env::var("VIRBIUS_AUDIT_WAL_DIR") {
+            cfg.audit.wal_dir = v;
+        }
+        if let Ok(v) = std::env::var("VIRBIUS_AUDIT_WAL_MAX_BYTES") {
+            if let Ok(n) = v.parse::<u64>() {
+                cfg.audit.wal_max_bytes = n;
+            }
+        }
+        if let Ok(v) = std::env::var("VIRBIUS_AUDIT_WAL_RETENTION_SECS") {
+            if let Ok(n) = v.parse::<u64>() {
+                cfg.audit.wal_retention_secs = n;
+            }
         }
         if let Ok(v) = std::env::var("VIRBIUS_TRACE_BACKEND") {
             cfg.trace.backend = v;
@@ -1380,6 +1410,9 @@ mod tests {
         assert!(cfg.audit.kafka_brokers.is_empty());
         assert_eq!(cfg.audit.kafka_topic, "virbius-audit-events");
         assert!((cfg.audit.sample_rate - 1.0).abs() < f64::EPSILON);
+        assert!(cfg.audit.wal_dir.is_empty());
+        assert_eq!(cfg.audit.wal_max_bytes, 1024 * 1024 * 1024);
+        assert_eq!(cfg.audit.wal_retention_secs, 24 * 60 * 60);
     }
 
     #[test]

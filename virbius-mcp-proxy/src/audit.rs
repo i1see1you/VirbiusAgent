@@ -113,27 +113,43 @@ pub enum AuditBackend {
 /// Async audit sink: writes events to a configurable backend via a background task.
 pub struct AuditSink {
     sender: Option<mpsc::Sender<AuditEvent>>,
+    wal: Option<Arc<crate::audit_wal::AuditWal>>,
     sample_rate: f64,
 }
 
 impl AuditSink {
-    pub fn new(backend: AuditBackend, sample_rate: f64) -> Self {
+    pub fn new(
+        backend: AuditBackend,
+        sample_rate: f64,
+        wal: Option<Arc<crate::audit_wal::AuditWal>>,
+    ) -> Self {
+        if let Some(wal) = &wal {
+            wal.start();
+        }
         let sender = match backend {
             AuditBackend::Disabled => {
                 debug!("audit sink disabled");
                 None
             }
             AuditBackend::Kafka { brokers, topic } => {
-                let (tx, rx) = mpsc::channel::<AuditEvent>(AUDIT_QUEUE_SIZE);
-                tokio::spawn(async move {
-                    kafka_audit_worker(brokers, topic, rx).await;
-                });
-                Some(tx)
+                if let Some(wal) = wal.clone() {
+                    tokio::spawn(async move {
+                        kafka_wal_worker(brokers, topic, wal).await;
+                    });
+                    None
+                } else {
+                    let (tx, rx) = mpsc::channel::<AuditEvent>(AUDIT_QUEUE_SIZE);
+                    tokio::spawn(async move {
+                        kafka_audit_worker(brokers, topic, rx).await;
+                    });
+                    Some(tx)
+                }
             }
         };
 
         Self {
             sender,
+            wal,
             sample_rate,
         }
     }
@@ -142,7 +158,14 @@ impl AuditSink {
         // Status ring first: it must reflect every decision, even ones the
         // sampling below drops from the audit bus.
         record_recent(&event);
-        if event.effective_action == "allow" && rand_sample() > self.sample_rate {
+        let forward_kafka = should_forward_kafka(&event, self.sample_rate, rand_sample());
+        if let Some(wal) = &self.wal {
+            if let Err(error) = wal.append(&event, forward_kafka).await {
+                tracing::error!(%error, "audit WAL append failed");
+            }
+            return;
+        }
+        if !forward_kafka {
             return;
         }
         if let Some(ref tx) = self.sender {
@@ -153,7 +176,7 @@ impl AuditSink {
     }
 
     pub fn enabled(&self) -> bool {
-        self.sender.is_some()
+        self.sender.is_some() || self.wal.is_some()
     }
 }
 
@@ -217,19 +240,29 @@ pub fn recent_decisions() -> Vec<RecentDecision> {
 
 // ─── Kafka worker ──────────────────────────────────────────────────────
 
+fn kafka_producer(
+    brokers: &str,
+    durable: bool,
+) -> Result<rdkafka::producer::FutureProducer, rdkafka::error::KafkaError> {
+    let mut cfg = rdkafka::config::ClientConfig::new();
+    cfg.set("bootstrap.servers", brokers)
+        .set("message.timeout.ms", "5000")
+        .set("queue.buffering.max.ms", "10");
+    if durable {
+        cfg.set("acks", "all").set("enable.idempotence", "true");
+    }
+    crate::sink_common::apply_kafka_security(&mut cfg);
+    cfg.create()
+}
+
 async fn kafka_audit_worker(brokers: String, topic: String, mut rx: mpsc::Receiver<AuditEvent>) {
     debug!("audit kafka worker started, brokers={}", brokers);
 
-    let mut cfg = rdkafka::config::ClientConfig::new();
-    cfg.set("bootstrap.servers", &brokers)
-        .set("message.timeout.ms", "5000")
-        .set("queue.buffering.max.ms", "10");
-    crate::sink_common::apply_kafka_security(&mut cfg);
-    let producer: rdkafka::producer::FutureProducer = match cfg.create() {
+    let producer = match kafka_producer(&brokers, false) {
         Ok(p) => p,
         Err(e) => {
             warn!("audit kafka producer creation failed: {e}, disabling audit");
-            while rx.recv().await.is_some() {} // drain
+            while rx.recv().await.is_some() {}
             return;
         }
     };
@@ -255,7 +288,56 @@ async fn kafka_audit_worker(brokers: String, topic: String, mut rx: mpsc::Receiv
     }
 }
 
+async fn kafka_wal_worker(brokers: String, topic: String, wal: Arc<crate::audit_wal::AuditWal>) {
+    let producer = loop {
+        match kafka_producer(&brokers, true) {
+            Ok(producer) => break producer,
+            Err(error) => {
+                warn!("audit kafka producer creation failed: {error}; retrying");
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        }
+    };
+    let mut reader = wal.reader();
+    loop {
+        wal.wait_until_synced(reader.next_seq()).await;
+        let record = match reader.next_record().await {
+            Ok(Some(record)) => record,
+            Ok(None) => continue,
+            Err(error) => {
+                tracing::error!(%error, "audit WAL read failed");
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                reader = wal.reader();
+                continue;
+            }
+        };
+        if record.forward_kafka {
+            loop {
+                let send = producer
+                    .send(
+                        rdkafka::producer::FutureRecord::to(&topic)
+                            .key(&record.tenant_id)
+                            .payload(record.kafka_payload()),
+                        Duration::from_secs(KAFKA_TIMEOUT_SECS),
+                    )
+                    .await;
+                if let Err((error, _)) = send {
+                    warn!("audit kafka send failed: {error}; retrying from WAL");
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                } else {
+                    break;
+                }
+            }
+        }
+        wal.mark_processed(record.seq);
+    }
+}
+
 // ─── Sampling ──────────────────────────────────────────────────────────
+
+fn should_forward_kafka(event: &AuditEvent, sample_rate: f64, draw: f64) -> bool {
+    event.effective_action != "allow" || draw <= sample_rate
+}
 
 fn rand_sample() -> f64 {
     use std::collections::hash_map::DefaultHasher;
@@ -348,6 +430,17 @@ mod tests {
     }
 
     #[test]
+    fn test_kafka_sampling_policy_is_unchanged() {
+        let session = make_session();
+        let allow = AuditEvent::tool_call(&session, "read_file", "allow", None, None);
+        let block = AuditEvent::tool_call(&session, "write_file", "block", None, None);
+        assert!(!should_forward_kafka(&allow, 0.0, 0.5));
+        assert!(should_forward_kafka(&allow, 1.0, 0.5));
+        assert!(should_forward_kafka(&allow, 0.5, 0.5));
+        assert!(should_forward_kafka(&block, 0.0, 0.5));
+    }
+
+    #[test]
     fn test_rand_sample_range() {
         let s = rand_sample();
         assert!(s >= 0.0);
@@ -356,13 +449,13 @@ mod tests {
 
     #[test]
     fn test_audit_sink_disabled_enabled() {
-        let sink = AuditSink::new(AuditBackend::Disabled, 0.5);
+        let sink = AuditSink::new(AuditBackend::Disabled, 0.5, None);
         assert!(!sink.enabled());
     }
 
     #[tokio::test]
     async fn test_audit_sink_report_disabled() {
-        let sink = Arc::new(AuditSink::new(AuditBackend::Disabled, 1.0));
+        let sink = Arc::new(AuditSink::new(AuditBackend::Disabled, 1.0, None));
         let session = make_session();
         let event = AuditEvent::tool_call(&session, "test", "allow", None, None);
         // Should not panic or block

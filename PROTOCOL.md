@@ -871,11 +871,21 @@ impl SecurityPipeline {
                 Ok(PipelineResult::allow("engine"))
             }
             Err(e) => {
-                // failover
-                if pre.sandbox_type == "none" && self.failover.low_risk_fail_open {
-                    self.audit(Allow, session, tool_name, "fail_open").await;
+                // failover: high-risk fail-closed takes precedence over low-risk fail-open
+                let high_risk = is_high_risk_tool(tool_name); // HIGH_RISK_TOOLS / local exec / memory write
+                if high_risk {
+                    if self.failover.high_risk_fail_closed {
+                        self.audit(Block, session, tool_name, "fail_closed:engine_unavailable").await;
+                        Ok(PipelineResult::deny("engine_unavailable", e.to_string()))
+                    } else {
+                        self.audit(Allow, session, tool_name, "fail_open:engine_unavailable").await;
+                        Ok(PipelineResult::allow("fail_open"))
+                    }
+                } else if pre.sandbox_type == "none" && self.failover.low_risk_fail_open {
+                    self.audit(Allow, session, tool_name, "fail_open:engine_unavailable").await;
                     Ok(PipelineResult::allow("fail_open"))
                 } else {
+                    self.audit(Block, session, tool_name, "fail_closed:engine_unavailable").await;
                     Ok(PipelineResult::deny("engine_unavailable", e.to_string()))
                 }
             }

@@ -4,6 +4,7 @@
 /// can construct proxy components (SessionManager, UpstreamManager, etc.)
 /// and call `router::route_request` directly.
 pub mod audit;
+pub mod audit_wal;
 pub mod auth;
 pub mod cli;
 pub mod config;

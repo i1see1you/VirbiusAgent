@@ -201,7 +201,7 @@ async fn setup_proxy_with_fallback(upstream_url: &str, fallback: FallbackPolicy)
         10,
     ));
 
-    let audit = Arc::new(AuditSink::new(AuditBackend::Disabled, 1.0)); // No Redis
+    let audit = Arc::new(AuditSink::new(AuditBackend::Disabled, 1.0, None)); // No Redis
     let pipeline = Arc::new(SecurityPipeline::new(
         String::new(),            // No public key (License verification will fail gracefully)
         "http://127.0.0.1:59999", // Non-existent engine (triggers failover)
@@ -887,7 +887,7 @@ async fn test_multi_upstream_no_conflict() {
         10,
     ));
 
-    let audit = Arc::new(AuditSink::new(AuditBackend::Disabled, 1.0));
+    let audit = Arc::new(AuditSink::new(AuditBackend::Disabled, 1.0, None));
     let pipeline = Arc::new(SecurityPipeline::new(
         String::new(),
         "http://127.0.0.1:59999",
@@ -1010,7 +1010,7 @@ async fn test_multi_upstream_name_conflict() {
         10,
     ));
 
-    let audit = Arc::new(AuditSink::new(AuditBackend::Disabled, 1.0));
+    let audit = Arc::new(AuditSink::new(AuditBackend::Disabled, 1.0, None));
     let pipeline = Arc::new(SecurityPipeline::new(
         String::new(),
         "http://127.0.0.1:59999",
@@ -1186,7 +1186,7 @@ async fn setup_proxy_fast_path(upstream_url: &str, pubkey: String) -> ProxyEnv {
         }],
         10,
     ));
-    let audit = Arc::new(AuditSink::new(AuditBackend::Disabled, 1.0));
+    let audit = Arc::new(AuditSink::new(AuditBackend::Disabled, 1.0, None));
     let pipeline = Arc::new(SecurityPipeline::new(
         pubkey.clone(),
         "http://127.0.0.1:59999",

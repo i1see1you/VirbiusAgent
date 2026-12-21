@@ -94,6 +94,40 @@ fn edge_disposition(effective_action: &str) -> (&'static str, &'static str) {
     }
 }
 
+fn is_high_risk_tool(tool_name: &str) -> bool {
+    HIGH_RISK_TOOLS.contains(&tool_name)
+        || crate::egress::local_exec_info(tool_name).is_some()
+        || virbius_core::memory_interceptor::MemoryInterceptor::from_manifest()
+            .is_memory_write_tool(tool_name)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum FailoverDecision {
+    FailOpen,
+    FailClosed(&'static str),
+}
+
+fn decide_engine_failover(
+    tool_name: &str,
+    sandbox_type: &str,
+    failover: &FailoverConfig,
+) -> FailoverDecision {
+    let high_risk = is_high_risk_tool(tool_name);
+    if high_risk {
+        if failover.high_risk_fail_closed {
+            FailoverDecision::FailClosed("engine unavailable and tool is high-risk (fail-closed)")
+        } else {
+            FailoverDecision::FailOpen
+        }
+    } else if sandbox_type == "none" && failover.low_risk_fail_open {
+        FailoverDecision::FailOpen
+    } else {
+        FailoverDecision::FailClosed(
+            "engine unavailable and low-risk fail-open is disabled (fail-closed)",
+        )
+    }
+}
+
 /// Engine evaluate request body.
 #[derive(Debug, Serialize)]
 struct EvaluateRequest<'a> {
@@ -607,40 +641,29 @@ impl SecurityPipeline {
             }
             Err(e) => {
                 warn!("engine evaluate failed: {e}");
-                // Failover logic
-                if pre.sandbox_type == "none" && failover.low_risk_fail_open {
-                    self.audit_tool_call(
-                        session,
-                        tool_name,
-                        "allow",
-                        None,
-                        Some("fail_open:engine_unavailable"),
-                    )
-                    .await;
-                    PipelineResult::allow("fail_open")
-                } else if failover.high_risk_fail_closed {
-                    self.audit_tool_call(
-                        session,
-                        tool_name,
-                        "block",
-                        None,
-                        Some("fail_closed:engine_unavailable"),
-                    )
-                    .await;
-                    PipelineResult::deny(
-                        VirbiusErrorCode::EngineBlocked,
-                        "engine unavailable and tool is high-risk (fail-closed)",
-                    )
-                } else {
-                    self.audit_tool_call(
-                        session,
-                        tool_name,
-                        "allow",
-                        None,
-                        Some("fail_open:engine_unavailable"),
-                    )
-                    .await;
-                    PipelineResult::allow("fail_open")
+                match decide_engine_failover(tool_name, &pre.sandbox_type, &failover) {
+                    FailoverDecision::FailOpen => {
+                        self.audit_tool_call(
+                            session,
+                            tool_name,
+                            "allow",
+                            None,
+                            Some("fail_open:engine_unavailable"),
+                        )
+                        .await;
+                        PipelineResult::allow("fail_open")
+                    }
+                    FailoverDecision::FailClosed(message) => {
+                        self.audit_tool_call(
+                            session,
+                            tool_name,
+                            "block",
+                            None,
+                            Some("fail_closed:engine_unavailable"),
+                        )
+                        .await;
+                        PipelineResult::deny(VirbiusErrorCode::EngineBlocked, message)
+                    }
                 }
             }
         }
@@ -655,7 +678,7 @@ impl SecurityPipeline {
     ) -> PipelineResult {
         match self.fallback_for(&session.tenant_id) {
             FallbackPolicy::MinimumPrivilege => {
-                if HIGH_RISK_TOOLS.contains(&tool_name) {
+                if is_high_risk_tool(tool_name) {
                     self.audit_tool_call(
                         session,
                         tool_name,
@@ -972,7 +995,7 @@ mod tests {
     }
 
     fn make_pipeline(fallback_policy: FallbackPolicy) -> SecurityPipeline {
-        let audit = Arc::new(AuditSink::new(AuditBackend::Disabled, 1.0));
+        let audit = Arc::new(AuditSink::new(AuditBackend::Disabled, 1.0, None));
         SecurityPipeline::new(
             "".to_string(),
             "http://localhost:0",
@@ -1219,6 +1242,54 @@ mod tests {
             timeout_ms: 5000,
         };
         assert!(pipeline.is_fast_path(&session, &pre, "read_file", &pipeline.fast_path));
+    }
+
+    #[test]
+    fn test_engine_failover_decision_matrix() {
+        let strict_open = FailoverConfig {
+            high_risk_fail_closed: true,
+            low_risk_fail_open: true,
+            engine_timeout_ms: 1000,
+        };
+        assert!(matches!(
+            decide_engine_failover("list_files", "none", &strict_open),
+            FailoverDecision::FailOpen
+        ));
+        assert!(matches!(
+            decide_engine_failover("write_file", "none", &strict_open),
+            FailoverDecision::FailClosed(_)
+        ));
+        assert!(matches!(
+            decide_engine_failover("virbius__shell", "none", &strict_open),
+            FailoverDecision::FailClosed(_)
+        ));
+        assert!(matches!(
+            decide_engine_failover("memory_save", "none", &strict_open),
+            FailoverDecision::FailClosed(_)
+        ));
+        assert!(matches!(
+            decide_engine_failover("list_files", "docker", &strict_open),
+            FailoverDecision::FailClosed(_)
+        ));
+
+        let default_policy = FailoverConfig {
+            low_risk_fail_open: false,
+            ..strict_open
+        };
+        assert!(matches!(
+            decide_engine_failover("list_files", "none", &default_policy),
+            FailoverDecision::FailClosed(_)
+        ));
+
+        let explicit_fail_open = FailoverConfig {
+            high_risk_fail_closed: false,
+            low_risk_fail_open: false,
+            engine_timeout_ms: 1000,
+        };
+        assert!(matches!(
+            decide_engine_failover("write_file", "docker", &explicit_fail_open),
+            FailoverDecision::FailOpen
+        ));
     }
 
     #[tokio::test]
