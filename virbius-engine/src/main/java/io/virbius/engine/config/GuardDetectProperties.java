@@ -1,6 +1,9 @@
 package io.virbius.engine.config;
 
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
@@ -23,11 +26,35 @@ public record GuardDetectProperties(
         int timeoutMs,
         boolean failOpen,
         List<String> taintBlockCategories,
-        List<String> injectionExcludeCategories) {
+        List<String> injectionExcludeCategories,
+        List<String> taintExternalTools) {
+
+    /**
+     * Default minimum character length for STI on non-external tool results
+     * (triggered at length >= threshold; external-data tools always bypass it).
+     */
+    private static final int DEFAULT_TAINT_MIN_CONTENT_LENGTH = 128;
 
     /** Safety labels treated as indirect injection in tool returns when unset. */
     private static final List<String> DEFAULT_TAINT_BLOCK_CATEGORIES =
             List.of("Jailbreak", "Agent Tool Misuse");
+
+    /**
+     * Built-in read/retrieval tools whose returns are treated as external data and
+     * always STI-checked regardless of content length. Pure action/write tools
+     * (write_file, execute, send_email, ...) are intentionally excluded.
+     */
+    private static final List<String> DEFAULT_TAINT_EXTERNAL_TOOLS = List.of(
+            // Network / web retrieval
+            "http_get", "http_post", "http_request", "fetch", "fetch_url", "curl",
+            "http_fetch", "web_fetch", "web_search", "read_url", "search",
+            "browse", "browser_navigate", "download_url",
+            // File / repository / code reading and search
+            "read_file", "read_text_file", "read_multiple_files", "get_file_content",
+            "read_repo_file", "search_files", "code_search",
+            // Issues / documents / messages / databases
+            "get_issue", "get_pull_request", "read_email", "read_messages",
+            "get_document", "get_page", "db_query", "sql_query", "query_database");
 
     /**
      * Input-gate injection categories that must NOT block when unset.
@@ -42,7 +69,7 @@ public record GuardDetectProperties(
 
     public GuardDetectProperties {
         if (taintMinContentLength <= 0) {
-            taintMinContentLength = 512;
+            taintMinContentLength = DEFAULT_TAINT_MIN_CONTENT_LENGTH;
         }
         if (taintMaxContentLength <= 0) {
             taintMaxContentLength = 8192;
@@ -53,6 +80,25 @@ public record GuardDetectProperties(
         taintBlockCategories = normalize(taintBlockCategories, DEFAULT_TAINT_BLOCK_CATEGORIES);
         injectionExcludeCategories =
                 normalize(injectionExcludeCategories, DEFAULT_INJECTION_EXCLUDE_CATEGORIES);
+        taintExternalTools = mergeExternalTools(taintExternalTools);
+    }
+
+    /**
+     * Additive merge: configured entries extend the built-in external-data tools
+     * instead of replacing them, so setting a custom list never drops read_file
+     * or other built-in external sources. Matching normalizes case and namespace
+     * prefixes in StiTaintDetector.
+     */
+    private static List<String> mergeExternalTools(List<String> configured) {
+        Set<String> merged = new LinkedHashSet<>(DEFAULT_TAINT_EXTERNAL_TOOLS);
+        if (configured != null) {
+            for (String item : configured) {
+                if (item != null && !item.isBlank()) {
+                    merged.add(item.trim().toLowerCase(Locale.ROOT));
+                }
+            }
+        }
+        return List.copyOf(merged);
     }
 
     private static List<String> normalize(List<String> configured, List<String> fallback) {

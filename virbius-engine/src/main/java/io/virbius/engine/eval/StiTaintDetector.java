@@ -2,7 +2,9 @@ package io.virbius.engine.eval;
 
 import io.virbius.engine.config.GuardDetectProperties;
 import io.virbius.engine.eval.PromptAuditJsonParser.PromptAuditResult;
+import java.util.Locale;
 import java.util.Set;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -22,19 +24,16 @@ import org.springframework.stereotype.Component;
  * <p>Only configured {@code taint-block-categories} (default Jailbreak, Agent Tool Misuse)
  * block as indirect injection; the remaining safety labels (e.g. PII) are allowed — PII is
  * DLP/masking's job. Cost control is achieved by skipping LLM invocation for short, low-risk,
- * non-external tool results.
+ * non-external tool results. External-data tools (read/retrieval tools, extendable via
+ * {@code virbius.guard-detect.taint-external-tools}) are always checked regardless of length.
  */
 @Component
 public class StiTaintDetector {
 
     private static final Logger log = LoggerFactory.getLogger(StiTaintDetector.class);
 
-    /** Tools that fetch external data — their return values are always checked. */
-    private static final Set<String> EXTERNAL_DATA_TOOLS = Set.of(
-            "http_get", "http_post", "http_request", "fetch", "curl",
-            "web_search", "read_url", "search",
-            "read_file", "get_issue", "read_email", "db_query", "sql_query");
-
+    /** Normalized bare tool names whose returns are always checked as external data. */
+    private final Set<String> externalDataTools;
     private final GuardDetectProperties guardProps;
     private final PromptLlmClient llmClient;
     private final PromptAuditJsonParser auditParser;
@@ -46,6 +45,10 @@ public class StiTaintDetector {
         this.guardProps = guardProps;
         this.llmClient = llmClient;
         this.auditParser = auditParser;
+        this.externalDataTools = guardProps.taintExternalTools().stream()
+                .map(StiTaintDetector::normalizeToolName)
+                .filter(s -> !s.isEmpty())
+                .collect(Collectors.toUnmodifiableSet());
     }
 
     /**
@@ -70,8 +73,8 @@ public class StiTaintDetector {
                 : toolResult;
 
         // 1. Decide whether to invoke the LLM (cost control)
-        boolean shouldInvoke = content.length() > guardProps.taintMinContentLength()
-                || sessionRiskScore > 50
+        boolean shouldInvoke = content.length() >= guardProps.taintMinContentLength()
+                || sessionRiskScore >= 50
                 || isExternalDataSource(toolName);
 
         if (!shouldInvoke) {
@@ -124,7 +127,27 @@ public class StiTaintDetector {
     }
 
     private boolean isExternalDataSource(String toolName) {
-        return toolName != null && EXTERNAL_DATA_TOOLS.contains(toolName);
+        String normalized = normalizeToolName(toolName);
+        return !normalized.isEmpty() && externalDataTools.contains(normalized);
+    }
+
+    /**
+     * Canonical form for tool-name lookup: lowercase, trimmed, with any MCP/client
+     * namespace prefix removed (segment after the last "__" or "/"). Content sent to
+     * the LLM and tool names written to logs/audits keep their original form.
+     */
+    static String normalizeToolName(String toolName) {
+        if (toolName == null) {
+            return "";
+        }
+        String s = toolName.trim().toLowerCase(Locale.ROOT);
+        int nsIdx = s.lastIndexOf("__");
+        int slashIdx = s.lastIndexOf('/');
+        int sep = Math.max(nsIdx, slashIdx);
+        if (sep < 0) {
+            return s;
+        }
+        return s.startsWith("__", sep) ? s.substring(sep + 2).trim() : s.substring(sep + 1).trim();
     }
 
     /**

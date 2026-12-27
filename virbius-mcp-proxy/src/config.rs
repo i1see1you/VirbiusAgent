@@ -587,6 +587,10 @@ pub struct SecuritySection {
     pub failover: FailoverConfig,
     #[serde(default)]
     pub output_review: OutputReviewConfig,
+    /// STI (indirect prompt injection) check on tool returns. Independent of
+    /// `output_review`: disabling `output_review` no longer disables STI.
+    #[serde(default)]
+    pub sti: StiReviewConfig,
 }
 
 fn default_control_url() -> String {
@@ -627,6 +631,7 @@ impl Default for SecuritySection {
             fast_path: FastPathConfig::default(),
             failover: FailoverConfig::default(),
             output_review: OutputReviewConfig::default(),
+            sti: StiReviewConfig::default(),
         }
     }
 }
@@ -654,7 +659,7 @@ fn default_or_enabled() -> bool {
     true
 }
 fn default_or_min_text_length() -> usize {
-    512
+    128
 }
 fn default_or_min_risk_score() -> u32 {
     50
@@ -671,6 +676,121 @@ impl Default for OutputReviewConfig {
             min_risk_score: default_or_min_risk_score(),
             fail_open: default_or_fail_open(),
         }
+    }
+}
+
+/// Built-in read/retrieval tool names whose returns are treated as external data.
+/// Kept in sync with engine `GuardDetectProperties.DEFAULT_TAINT_EXTERNAL_TOOLS`.
+pub const DEFAULT_STI_EXTERNAL_TOOLS: &[&str] = &[
+    // Network / web retrieval
+    "http_get",
+    "http_post",
+    "http_request",
+    "fetch",
+    "fetch_url",
+    "curl",
+    "http_fetch",
+    "web_fetch",
+    "web_search",
+    "read_url",
+    "search",
+    "browse",
+    "browser_navigate",
+    "download_url",
+    // File / repository / code reading and search
+    "read_file",
+    "read_text_file",
+    "read_multiple_files",
+    "get_file_content",
+    "read_repo_file",
+    "search_files",
+    "code_search",
+    // Issues / documents / messages / databases
+    "get_issue",
+    "get_pull_request",
+    "read_email",
+    "read_messages",
+    "get_document",
+    "get_page",
+    "db_query",
+    "sql_query",
+    "query_database",
+];
+
+/// Canonical tool name for external-tool lookup (mirrors engine StiTaintDetector):
+/// lowercase, trimmed, namespace prefix after the last "__" or "/" stripped.
+pub fn normalize_tool_name(tool_name: &str) -> String {
+    let s = tool_name.trim().to_lowercase();
+    let sep = match (s.rfind("__"), s.rfind('/')) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    match sep {
+        Some(i) if s[i..].starts_with("__") => s[i + 2..].trim().to_string(),
+        Some(i) => s[i + 1..].trim().to_string(),
+        None => s,
+    }
+}
+
+/// STI (indirect prompt injection) configuration for tool returns (`[security.sti]`).
+///
+/// Independent of `output_review`: STI can run even when `output_review.enabled=false`
+/// and has its own length/risk thresholds, external-tool exemption and `fail_open`.
+/// Non-whitespace check: only non-blank tool returns are considered.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StiReviewConfig {
+    /// Master switch for STI tool-return checks. Default true.
+    #[serde(default = "default_or_enabled")]
+    pub enabled: bool,
+    /// Minimum text length (in characters) for non-external tools to trigger STI.
+    #[serde(default = "default_or_min_text_length")]
+    pub min_text_length: usize,
+    /// Minimum session risk score to trigger STI regardless of text length.
+    #[serde(default = "default_or_min_risk_score")]
+    pub min_risk_score: u32,
+    /// If true, external data tools bypass min_text_length / min_risk_score so any
+    /// non-blank external return is STI-checked. Default true.
+    #[serde(default = "default_or_enabled")]
+    pub external_tools_exempt: bool,
+    /// Extra external-data tool names merged with `DEFAULT_STI_EXTERNAL_TOOLS`
+    /// (normalized case-insensitively, namespace prefix stripped). Note: names
+    /// shorter than engine `taint-min-content-length` must also be configured on
+    /// the engine (`VIRBIUS_TAINT_EXTERNAL_TOOLS`) so the engine does not skip them.
+    #[serde(default)]
+    pub external_tools: Vec<String>,
+    /// If true, allow tool result to pass when the STI endpoint fails; if false,
+    /// replace it with a block message (fail-closed). Default true.
+    #[serde(default = "default_or_fail_open")]
+    pub fail_open: bool,
+}
+
+impl Default for StiReviewConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_or_enabled(),
+            min_text_length: default_or_min_text_length(),
+            min_risk_score: default_or_min_risk_score(),
+            external_tools_exempt: default_or_enabled(),
+            external_tools: Vec::new(),
+            fail_open: default_or_fail_open(),
+        }
+    }
+}
+
+impl StiReviewConfig {
+    /// Whether `tool_name` is an external data source tool.
+    pub fn is_external_tool(&self, tool_name: &str) -> bool {
+        let norm = normalize_tool_name(tool_name);
+        if norm.is_empty() {
+            return false;
+        }
+        DEFAULT_STI_EXTERNAL_TOOLS.contains(&norm.as_str())
+            || self
+                .external_tools
+                .iter()
+                .any(|t| normalize_tool_name(t) == norm)
     }
 }
 
@@ -853,6 +973,38 @@ impl ProxyConfig {
         }
         if let Ok(v) = std::env::var("VIRBIUS_FALLBACK_POLICY") {
             cfg.security.fallback_policy = v;
+        }
+        if let Ok(v) = std::env::var("VIRBIUS_OUTPUT_REVIEW_MIN_TEXT_LENGTH") {
+            if let Ok(n) = v.parse::<usize>() {
+                cfg.security.output_review.min_text_length = n;
+            }
+        }
+        if let Ok(v) = std::env::var("VIRBIUS_STI_ENABLED") {
+            cfg.security.sti.enabled = v == "1" || v.eq_ignore_ascii_case("true");
+        }
+        if let Ok(v) = std::env::var("VIRBIUS_STI_MIN_TEXT_LENGTH") {
+            if let Ok(n) = v.parse::<usize>() {
+                cfg.security.sti.min_text_length = n;
+            }
+        }
+        if let Ok(v) = std::env::var("VIRBIUS_STI_MIN_RISK_SCORE") {
+            if let Ok(n) = v.parse::<u32>() {
+                cfg.security.sti.min_risk_score = n;
+            }
+        }
+        if let Ok(v) = std::env::var("VIRBIUS_STI_EXTERNAL_TOOLS_EXEMPT") {
+            cfg.security.sti.external_tools_exempt = v == "1" || v.eq_ignore_ascii_case("true");
+        }
+        if let Ok(v) = std::env::var("VIRBIUS_STI_EXTERNAL_TOOLS") {
+            cfg.security.sti.external_tools = v
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
+        }
+        if let Ok(v) = std::env::var("VIRBIUS_STI_FAIL_OPEN") {
+            cfg.security.sti.fail_open = v == "1" || v.eq_ignore_ascii_case("true");
         }
         // Local execution (node-level, fail-closed by default).
         if let Ok(v) = std::env::var("VIRBIUS_LOCAL_EXEC_MODE") {
@@ -1280,6 +1432,91 @@ impl Default for MemorySection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_review_default_min_text_length_is_128() {
+        assert_eq!(OutputReviewConfig::default().min_text_length, 128);
+        // Missing field in TOML or policy JSON also falls back to 128
+        let from_empty: OutputReviewConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(from_empty.min_text_length, 128);
+        let explicit: OutputReviewConfig =
+            serde_json::from_str(r#"{"min_text_length":512}"#).unwrap();
+        assert_eq!(explicit.min_text_length, 512);
+    }
+
+    #[test]
+    fn sti_review_config_defaults_and_external_matching() {
+        let cfg = StiReviewConfig::default();
+        assert!(cfg.enabled);
+        assert_eq!(cfg.min_text_length, 128);
+        assert_eq!(cfg.min_risk_score, 50);
+        assert!(cfg.external_tools_exempt);
+        assert!(cfg.external_tools.is_empty());
+        assert!(cfg.fail_open);
+
+        let from_empty: StiReviewConfig = serde_json::from_str("{}").unwrap();
+        assert!(from_empty.enabled && from_empty.external_tools_exempt);
+        assert_eq!(from_empty.min_text_length, 128);
+
+        assert!(cfg.is_external_tool("read_file"));
+        assert!(cfg.is_external_tool("fetch_url"));
+        assert!(cfg.is_external_tool(" FETCH_URL "));
+        assert!(cfg.is_external_tool("mcp__filesystem__read_text_file"));
+        assert!(cfg.is_external_tool("fs/read_url"));
+        assert!(!cfg.is_external_tool("write_file"));
+        assert!(!cfg.is_external_tool("send_email"));
+
+        let custom = StiReviewConfig {
+            external_tools: vec![" My_Corp_Fetch ".into(), "".into()],
+            ..cfg
+        };
+        assert!(custom.is_external_tool("mcp__x__my_corp_fetch"));
+        assert!(custom.is_external_tool("read_file")); // defaults not dropped
+    }
+
+    #[test]
+    fn sti_review_env_overrides_and_toml() {
+        let toml_str = r#"
+[security.sti]
+enabled = false
+min_text_length = 64
+min_risk_score = 80
+external_tools_exempt = false
+external_tools = ["foo_fetch", "bar_read"]
+fail_open = false
+"#;
+        let cfg: ProxyConfig = toml::from_str(toml_str).unwrap();
+        assert!(!cfg.security.sti.enabled);
+        assert_eq!(cfg.security.sti.min_text_length, 64);
+        assert_eq!(cfg.security.sti.min_risk_score, 80);
+        assert!(!cfg.security.sti.external_tools_exempt);
+        assert_eq!(
+            cfg.security.sti.external_tools,
+            vec!["foo_fetch", "bar_read"]
+        );
+        assert!(!cfg.security.sti.fail_open);
+
+        std::env::set_var("VIRBIUS_STI_ENABLED", "true");
+        std::env::set_var("VIRBIUS_STI_MIN_TEXT_LENGTH", "32");
+        std::env::set_var("VIRBIUS_STI_MIN_RISK_SCORE", "25");
+        std::env::set_var("VIRBIUS_STI_EXTERNAL_TOOLS_EXEMPT", "true");
+        std::env::set_var("VIRBIUS_STI_EXTERNAL_TOOLS", " a_tool , b_tool ,, ");
+        std::env::set_var("VIRBIUS_STI_FAIL_OPEN", "true");
+        let loaded = ProxyConfig::load_from(None);
+        std::env::remove_var("VIRBIUS_STI_ENABLED");
+        std::env::remove_var("VIRBIUS_STI_MIN_TEXT_LENGTH");
+        std::env::remove_var("VIRBIUS_STI_MIN_RISK_SCORE");
+        std::env::remove_var("VIRBIUS_STI_EXTERNAL_TOOLS_EXEMPT");
+        std::env::remove_var("VIRBIUS_STI_EXTERNAL_TOOLS");
+        std::env::remove_var("VIRBIUS_STI_FAIL_OPEN");
+
+        assert!(loaded.security.sti.enabled);
+        assert_eq!(loaded.security.sti.min_text_length, 32);
+        assert_eq!(loaded.security.sti.min_risk_score, 25);
+        assert!(loaded.security.sti.external_tools_exempt);
+        assert_eq!(loaded.security.sti.external_tools, vec!["a_tool", "b_tool"]);
+        assert!(loaded.security.sti.fail_open);
+    }
 
     #[test]
     fn test_same_host_port() {

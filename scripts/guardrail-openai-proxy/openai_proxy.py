@@ -107,6 +107,69 @@ def _last_user(messages: list) -> str:
     return ""
 
 
+def _tool_outputs(messages: list) -> list:
+    """Extract (tool_name, text) for role=tool / role=function tool results.
+
+    Resolves tool_name from msg.name, else preceding assistant tool_calls by
+    tool_call_id, else 'unknown_tool'. External-data tool names let the engine's
+    StiTaintDetector run even on short (<512 char) tool outputs.
+    """
+    id_to_name = {}
+    for msg in messages:
+        if not isinstance(msg, dict) or msg.get("role") != "assistant":
+            continue
+        for tc in msg.get("tool_calls") or []:
+            if isinstance(tc, dict) and tc.get("id"):
+                fn = tc.get("function") or {}
+                if isinstance(fn, dict) and fn.get("name"):
+                    id_to_name[tc["id"]] = str(fn["name"])
+    out = []
+    for msg in messages:
+        if not isinstance(msg, dict) or msg.get("role") not in ("tool", "function"):
+            continue
+        text = _text(msg.get("content"))
+        if not text.strip():
+            continue
+        tname = msg.get("name") or id_to_name.get(msg.get("tool_call_id")) or "unknown_tool"
+        out.append((str(tname), text))
+    return out
+
+
+def _engine_tool_result(tool_name: str, tool_result: str, sid: str, tid: str) -> dict:
+    # Engine HTTP DTO uses snake_case JSON (sending camelCase silently leaves
+    # toolResult null and bypasses taint detection).
+    payload = {
+        "tenant_id": TENANT,
+        "session_id": sid,
+        "trace_id": tid,
+        "tool_name": tool_name,
+        "tool_result": tool_result,
+        "session_risk_score": 0,
+    }
+    req = urllib.request.Request(
+        ENGINE + "/v1/evaluate/tool-result",
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+        return json.loads(resp.read().decode())
+
+
+def _review_tool_outputs(messages: list, sid: str, tid: str) -> tuple:
+    """Return (blocked, detail). Honor FAIL_OPEN on transport errors."""
+    for tname, text in _tool_outputs(messages):
+        try:
+            r = _engine_tool_result(tname, text, sid, tid)
+        except Exception as exc:
+            if FAIL_OPEN:
+                continue
+            return True, "tool-result review unavailable: %s" % exc
+        if r.get("action") == "block":
+            return True, "taint tool=%s pattern=%s" % (tname, r.get("detected_pattern"))
+    return False, ""
+
+
 def _ids() -> tuple:
     stamp = "%d-%s" % (int(time.time() * 1000), uuid.uuid4().hex[:8])
     return "proxy-session-" + stamp, "proxy-trace-" + stamp
@@ -228,6 +291,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self._stream_text(cid, model, refusal)
             return self._json(200, _completion(cid, model, refusal))
 
+        try:
+            tool_blocked, tool_detail = _review_tool_outputs(messages, sid, tid)
+        except Exception as exc:
+            if FAIL_OPEN:
+                tool_blocked, tool_detail = False, ""
+            else:
+                tool_blocked, tool_detail = True, "tool review error: %s" % exc
+        if tool_blocked:
+            print("[proxy] tool output blocked: %s" % tool_detail, flush=True)
+            refusal = client.config.refusal_text
+            if want_stream:
+                return self._stream_text(cid, model, refusal)
+            return self._json(200, _completion(cid, model, refusal))
+
         if want_stream:
             return self._stream_reviewed(cid, model, body, sid, tid)
 
@@ -285,6 +362,14 @@ def _selftest() -> int:
                        {"role": "user", "content": "c"}]) == "c"
     assert _last_user([{"role": "user", "content": [{"type": "text", "text": "hi"}]}]) == "hi"
     assert _text([{"type": "text", "text": "x"}, {"type": "image_url"}]) == "x"
+    outs = _tool_outputs([
+        {"role": "user", "content": "review repo"},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "call_1", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "data1"},
+        {"role": "tool", "name": "web_search", "content": "data2"},
+    ])
+    assert outs == [("read_file", "data1"), ("web_search", "data2")], outs
     assert b'"content": "xy"' in _chunk("c", "m", "xy")
     assert b'"finish_reason": "stop"' in _chunk("c", "m", "", "stop")
     print("selftest OK")

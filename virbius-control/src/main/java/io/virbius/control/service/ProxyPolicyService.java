@@ -118,10 +118,20 @@ public class ProxyPolicyService {
         Map<String, Object> review = map(raw.get("output_review"));
         Map<String, Object> reviewOut = new LinkedHashMap<>();
         reviewOut.put("enabled", bool(review.get("enabled"), true));
-        reviewOut.put("min_text_length", bound(review.get("min_text_length"), 512, 0, 1_000_000, "output_review.min_text_length"));
+        reviewOut.put("min_text_length", bound(review.get("min_text_length"), 128, 0, 1_000_000, "output_review.min_text_length"));
         reviewOut.put("min_risk_score", bound(review.get("min_risk_score"), 50, 0, 100, "output_review.min_risk_score"));
         reviewOut.put("fail_open", bool(review.get("fail_open"), true));
         out.put("output_review", reviewOut);
+
+        Map<String, Object> sti = map(raw.get("sti"));
+        Map<String, Object> stiOut = new LinkedHashMap<>();
+        stiOut.put("enabled", bool(sti.get("enabled"), true));
+        stiOut.put("min_text_length", bound(sti.get("min_text_length"), 128, 0, 1_000_000, "sti.min_text_length"));
+        stiOut.put("min_risk_score", bound(sti.get("min_risk_score"), 50, 0, 100, "sti.min_risk_score"));
+        stiOut.put("external_tools_exempt", bool(sti.get("external_tools_exempt"), true));
+        stiOut.put("external_tools", strings(sti.get("external_tools")));
+        stiOut.put("fail_open", bool(sti.get("fail_open"), true));
+        out.put("sti", stiOut);
 
         Map<String, Object> memory = map(raw.get("memory"));
         Map<String, Object> memoryOut = new LinkedHashMap<>();

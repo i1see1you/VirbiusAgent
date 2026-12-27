@@ -12,12 +12,18 @@ use tracing::{info, warn};
 
 use crate::config::{
     FailoverConfig, FallbackPolicy, FastPathConfig, MemorySection, OutputReviewConfig,
-    UpstreamEntry, UpstreamGates,
+    StiReviewConfig, UpstreamEntry, UpstreamGates,
 };
 
 pub const STREAM_KEY: &str = "virbius:proxy:config-reload";
 const SNAPSHOT_PREFIX: &str = "virbius:proxy:";
 const SNAPSHOT_SUFFIX: &str = ":snapshot";
+// XREAD BLOCK must stay shorter than the connection's response timeout.
+// redis-rs defaults its multiplexed response timeout to 500ms: a blocking
+// XREAD that exceeds it is abandoned client-side, and the response carrying
+// the reload entry is then dropped (later `$` reads skip that entry forever).
+const XREAD_BLOCK_MS: usize = 5000;
+const XREAD_RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct RuntimePolicy {
@@ -33,6 +39,10 @@ pub struct RuntimePolicy {
     pub failover: FailoverConfig,
     #[serde(default)]
     pub output_review: OutputReviewConfig,
+    /// Independent STI settings. Missing in older Control snapshots → STI defaults
+    /// (enabled, 128-char non-external threshold, external tools exempt).
+    #[serde(default)]
+    pub sti: StiReviewConfig,
     #[serde(default)]
     pub memory: MemorySection,
 }
@@ -110,7 +120,11 @@ async fn run_subscriber(
     use redis::AsyncCommands;
 
     let client = redis::Client::open(url)?;
-    let mut conn = client.get_multiplexed_async_connection().await?;
+    let conn_cfg =
+        redis::AsyncConnectionConfig::new().set_response_timeout(Some(XREAD_RESPONSE_TIMEOUT));
+    let mut conn = client
+        .get_multiplexed_async_connection_with_config(&conn_cfg)
+        .await?;
     load_existing(&mut conn, registry, gates).await;
     let mut last_id = "$".to_string();
     loop {
@@ -123,7 +137,7 @@ async fn run_subscriber(
                 &[STREAM_KEY],
                 &[last_id.as_str()],
                 &redis::streams::StreamReadOptions::default()
-                    .block(5000)
+                    .block(XREAD_BLOCK_MS)
                     .count(16),
             )
             .await
@@ -291,8 +305,18 @@ mod tests {
         assert_eq!(policy.upstreams[0].url.as_deref(), Some("http://mcp:8080"));
         assert_eq!(policy.fallback(), FallbackPolicy::DefaultDeny);
         assert!(!policy.fast_path.enabled);
+        // output_review.enabled=false must not imply STI is disabled.
+        assert!(!policy.output_review.enabled);
+        assert!(policy.sti.enabled);
+        assert_eq!(policy.sti.min_text_length, 128);
+        assert!(policy.sti.external_tools_exempt);
         assert!(policy.memory.enabled);
         assert_eq!(policy.memory.tool_patterns, vec!["memory_".to_string()]);
+    }
+
+    #[test]
+    fn xread_block_stays_inside_response_timeout() {
+        assert!(Duration::from_millis(XREAD_BLOCK_MS as u64) < XREAD_RESPONSE_TIMEOUT);
     }
 
     #[test]

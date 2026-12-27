@@ -179,6 +179,7 @@ async fn main() {
         cfg.fallback_policy(),
         audit.clone(),
         cfg.security.output_review.clone(),
+        cfg.security.sti.clone(),
     );
     pipeline_inner.use_policies(policies.clone());
     // Evaluate-token auth (P0-min): enabled when auth.control_base_url is set.

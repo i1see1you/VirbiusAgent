@@ -116,6 +116,23 @@
     </div>
 
     <div class="v-section">
+      <h3>{{ t('proxy.sti') }}</h3>
+      <div class="v-row">
+        <el-checkbox v-model="form.sti.enabled">{{ t('proxy.review-on') }}</el-checkbox>
+        <span>{{ t('proxy.min-len') }}</span>
+        <el-input-number v-model="form.sti.min_text_length" :min="0" :max="1000000" />
+        <span>{{ t('proxy.min-risk') }}</span>
+        <el-input-number v-model="form.sti.min_risk_score" :min="0" :max="100" />
+        <el-checkbox v-model="form.sti.fail_open">{{ t('proxy.review-open') }}</el-checkbox>
+      </div>
+      <div class="v-row">
+        <el-checkbox v-model="form.sti.external_tools_exempt">{{ t('proxy.sti-exempt') }}</el-checkbox>
+        <span>{{ t('proxy.sti-tools') }}</span>
+        <el-input v-model="stiToolsText" :placeholder="t('proxy.sti-tools-ph')" style="width: 320px" />
+      </div>
+    </div>
+
+    <div class="v-section">
       <h3>{{ t('proxy.memory') }}</h3>
       <div class="v-row">
         <el-checkbox v-model="form.memory.enabled">{{ t('proxy.memory-on') }}</el-checkbox>
@@ -176,9 +193,19 @@ const form = reactive({
   fallback_policy: 'minimum_privilege',
   fast_path: { enabled: true, warmup_calls: 5, risk_threshold: 30 },
   failover: { high_risk_fail_closed: true, low_risk_fail_open: false, engine_timeout_ms: 10000 },
-  output_review: { enabled: true, min_text_length: 512, min_risk_score: 50, fail_open: true },
+  output_review: { enabled: true, min_text_length: 128, min_risk_score: 50, fail_open: true },
+  sti: {
+    enabled: true,
+    min_text_length: 128,
+    min_risk_score: 50,
+    external_tools_exempt: true,
+    external_tools: [] as string[],
+    fail_open: true
+  },
   memory: { enabled: false, max_entry_size: 4096 }
 });
+
+const stiToolsText = ref('');
 
 function addUpstream() {
   form.upstreams.push(emptyUpstream());
@@ -227,6 +254,9 @@ function apply(data: any) {
   Object.assign(form.fast_path, data.fast_path || {});
   Object.assign(form.failover, data.failover || {});
   Object.assign(form.output_review, data.output_review || {});
+  Object.assign(form.sti, data.sti || {});
+  form.sti.external_tools = Array.isArray(form.sti.external_tools) ? form.sti.external_tools : [];
+  stiToolsText.value = form.sti.external_tools.join(', ');
   Object.assign(form.memory, data.memory || {});
   patternText.value = (data.memory?.tool_patterns || []).join(', ');
 }
@@ -252,6 +282,10 @@ async function save() {
     const body = {
       ...form,
       upstreams: form.upstreams.map(rowToUpstream),
+      sti: {
+        ...form.sti,
+        external_tools: stiToolsText.value.split(',').map(s => s.trim()).filter(Boolean)
+      },
       memory: {
         ...form.memory,
         tool_patterns: patternText.value.split(',').map(s => s.trim()).filter(Boolean)

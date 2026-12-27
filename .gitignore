@@ -46,6 +46,7 @@ __pycache__/
 # Generated
 *.log
 .env
+output/
 
 # Runtime data (databases, logs, generated artifacts)
 *.db

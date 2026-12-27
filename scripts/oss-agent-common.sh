@@ -29,6 +29,12 @@ cd "$OA_ROOT"
 : "${APP_ID:=oss-agent-app}"
 : "${ALLOW_TOOL:=read_doc}"
 : "${BLOCK_TOOL:=danger_exec}"
+# Engine LLM-backed detectors are off by default so proxy-focused suites stay
+# deterministic. STI/output-review suites opt in to a mock prompt LLM through
+# these knobs (the engine still inherits any VIRBIUS_TAINT_* env from the caller).
+: "${OA_ENGINE_INJECTION_DETECT_ENABLED:=false}"
+: "${OA_ENGINE_TAINT_DETECT_ENABLED:=false}"
+: "${OA_ENGINE_PROMPT_LLM_BASE_URL:=http://127.0.0.1:11434}"
 
 OA_WORK="$(mktemp -d "${TMPDIR:-/tmp}/virbius-ossagent.XXXXXX")"
 OA_LOGS="$OA_WORK/logs"; OA_DATA="$OA_WORK/data"
@@ -106,12 +112,13 @@ oa_boot_engine_control(){
   info "starting engine on :$ENGINE_PORT..."
   # The engine's prompt-injection / STI-taint detectors are LLM-backed
   # (virbius.prompt-llm, default http://127.0.0.1:11434). This rig tests the
-  # PROXY, so disable them to keep engine decisions deterministic and
-  # independent of whatever local model happens to be running.
+  # PROXY by default, so keep them off unless the caller opts in with a mock
+  # LLM — otherwise engine decisions depend on whatever local model is running.
   env VIRBIUS_DATA_DIR="$OA_DATA" VIRBIUS_REDIS_URL="redis://$REDIS_HOST:$REDIS_PORT" \
       VIRBIUS_LICENSE_MASTER_KEY="$VIRBIUS_LICENSE_MASTER_KEY" \
-      VIRBIUS_INJECTION_DETECT_ENABLED=false \
-      VIRBIUS_TAINT_DETECT_ENABLED=false \
+      VIRBIUS_PROMPT_LLM_BASE_URL="$OA_ENGINE_PROMPT_LLM_BASE_URL" \
+      VIRBIUS_INJECTION_DETECT_ENABLED="$OA_ENGINE_INJECTION_DETECT_ENABLED" \
+      VIRBIUS_TAINT_DETECT_ENABLED="$OA_ENGINE_TAINT_DETECT_ENABLED" \
       SPRING_PROFILES_ACTIVE=dev \
       java -jar "$OA_ENGINE_JAR" --server.port="$ENGINE_PORT" \
         --virbius.evaluate.auth.enabled=false \

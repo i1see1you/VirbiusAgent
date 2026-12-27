@@ -133,10 +133,23 @@ is shared across clients of the same tenant.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `enabled` | bool | `true` | Enable LLM-based output content review |
-| `min_text_length` | usize | `512` | Minimum text length to trigger review |
+| `enabled` | bool | `true` | Enable LLM-based output content review (`role=output`). Disabling this does **not** disable STI |
+| `min_text_length` | usize | `128` | Minimum text length (characters) to trigger review |
 | `min_risk_score` | u32 | `50` | Minimum session risk score to trigger review |
 | `fail_open` | bool | `true` | Allow output when Engine is unavailable (false = block) |
+
+**`[security.sti]` — STI Indirect-Injection Check on Tool Returns (independent of `output_review`):**
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `enabled` | bool | `true` | Enable STI checks via Engine `/v1/evaluate/tool-result` |
+| `min_text_length` | usize | `128` | Minimum text length (characters) for non-external tools to trigger STI |
+| `min_risk_score` | u32 | `50` | Minimum session risk score to trigger STI regardless of length |
+| `external_tools_exempt` | bool | `true` | External data tools bypass length/risk thresholds (any non-blank return is checked) |
+| `external_tools` | string[] | `[]` | Extra external tool names merged with the built-in 30 (case-insensitive, namespace prefix after last `__` or `/` stripped). Keep aligned with engine `VIRBIUS_TAINT_EXTERNAL_TOOLS` for sub-128-char returns |
+| `fail_open` | bool | `true` | Allow tool result when STI endpoint fails (false = replace with block message) |
+
+> Control-pushed tenant policy snapshots (if present in Redis for the tenant) override the corresponding local `output_review` / `sti` sections. Snapshots published by older Control versions without `sti` default `sti` to enabled with external-tool exemption.
 
 ---
 
@@ -216,6 +229,13 @@ export VIRBIUS_UPSTREAMS='[{"name":"fs","url":"http://localhost:8001","sse_path"
 | `VIRBIUS_LICENSE_PUBLIC_KEY` | `security.license_public_key` |
 | `VIRBIUS_LICENSE_FILE` | `security.license_file` |
 | `VIRBIUS_FALLBACK_POLICY` | `security.fallback_policy` |
+| `VIRBIUS_OUTPUT_REVIEW_MIN_TEXT_LENGTH` | `security.output_review.min_text_length` (default `128` characters; only gates `review_output`, not STI) |
+| `VIRBIUS_STI_ENABLED` | `security.sti.enabled` (`true`/`1` or `false`/`0`) |
+| `VIRBIUS_STI_MIN_TEXT_LENGTH` | `security.sti.min_text_length` (default `128` characters, non-external tools) |
+| `VIRBIUS_STI_MIN_RISK_SCORE` | `security.sti.min_risk_score` (default `50`) |
+| `VIRBIUS_STI_EXTERNAL_TOOLS_EXEMPT` | `security.sti.external_tools_exempt` (`true`/`1` or `false`/`0`) |
+| `VIRBIUS_STI_EXTERNAL_TOOLS` | `security.sti.external_tools` (comma-separated extra external tool names, merged with built-in defaults) |
+| `VIRBIUS_STI_FAIL_OPEN` | `security.sti.fail_open` (`true`/`1` or `false`/`0`) |
 | `VIRBIUS_AUTH_CONTROL_URL` | `auth.control_base_url` (evaluate-token exchange). When unset, a config-file value wins, then `VIRBIUS_CONTROL_URL` is used as the fallback — the engine rejects a bare `/v1/evaluate`, so an empty auth URL used to mean no token and a fail-open. |
 
 #### Single base URL (opt-in)
@@ -291,8 +311,16 @@ engine_timeout_ms = 10000
 
 [security.output_review]
 enabled = true
-min_text_length = 512
+min_text_length = 128
 min_risk_score = 50
+fail_open = true
+
+[security.sti]
+enabled = true
+min_text_length = 128
+min_risk_score = 50
+external_tools_exempt = true
+external_tools = []
 fail_open = true
 
 # Audit — Kafka
@@ -383,8 +411,16 @@ engine_timeout_ms = 10000
 
 [security.output_review]
 enabled = true
-min_text_length = 512
+min_text_length = 128
 min_risk_score = 50
+fail_open = true
+
+[security.sti]
+enabled = true
+min_text_length = 128
+min_risk_score = 50
+external_tools_exempt = true
+external_tools = []
 fail_open = true
 
 # Audit — Kafka

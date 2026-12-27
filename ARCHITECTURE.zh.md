@@ -948,7 +948,7 @@ tag_tool_result()          ← 信任边界标签（已有）
   v
 review_tool_output()       ← 内容安全审查（新增）
   +-- extract_result_text()        从 resp.result.content[].text 提取文本
-  +-- should_review_output()       条件触发：text.len() ≥ 512 || risk_score ≥ 50
+  +-- should_review_output()       条件触发：字符数 ≥ 128 || risk_score ≥ 50
   +-- pipeline.review_output()    调用 POST /v1/evaluate { content, role: "output" }
   |   +-- Engine 复用 PromptRunner (VirbiusGuard) + ScriptRuleRunner (groovy) -> PolicyMerger
   +-- 若 deny -> replace_result_text() 替换为安全提示
@@ -968,7 +968,7 @@ Engine POST /v1/chat/completions { ..., virbius: { review_output: true, ... } }
 |------|------|---------|---------|
 | **PII 泄露** | dlp/engine.rs 实体识别（`mask_pii_in_response`） | 每次工具输出 | 脱敏后返回 + 审计 |
 | **凭据泄露** | 正则（API key/token/password 模式） + 小模型辅助 | 每次工具输出 | 脱敏后返回 + 审计 |
-| **内容安全** | VirbiusGuard 小模型（复用 Engine `prompt` runtime） | 输出 >512 字符 或 session_risk > 50 | block + 审计 + 提升 risk_score |
+| **内容安全** | VirbiusGuard 小模型（复用 Engine `prompt` runtime） | 输出 ≥128 字符 或 session_risk ≥ 50 | block + 审计 + 提升 risk_score |
 | **策略合规** | Groovy 规则引擎（场景相关输出约束） | 每次工具输出 | block 或 challenge + 审计 |
 
 **与 STI Taint 的分工**：
@@ -1013,7 +1013,7 @@ pub fn should_review_output(&self, text: &str, session_risk_score: u32) -> bool 
     if !self.output_review.enabled {
         return false;
     }
-    text.len() >= self.output_review.min_text_length
+    text.chars().count() >= self.output_review.min_text_length
         || session_risk_score >= self.output_review.min_risk_score
 }
 ```
@@ -1028,36 +1028,43 @@ async fn review_tool_output(
     pipeline: &SecurityPipeline,
 ) {
     let text = extract_result_text(resp);
-    if text.is_empty() || !pipeline.should_review_output(&text, session.session_risk_score) {
+    if text.trim().is_empty() {
         return;
     }
-    match pipeline.review_output(session, tool_name, &text).await {
-        Ok(eval_resp) => {
-            if eval_resp.effective_action == "block" || eval_resp.effective_action == "deny" {
-                replace_result_text(resp, &format!("[Content blocked: {}]", ...));
-            }
-        }
-        Err(_) => {
-            if !cfg.fail_open {
-                replace_result_text(resp, "[Content blocked: safety review unavailable]");
-            }
+    // 门 1：STI 间接注入检测，独立于 output_review
+    if pipeline.should_check_sti_for(&session.tenant_id, tool_name, &text, session.session_risk_score) {
+        // 调 /v1/evaluate/tool-result；block 替换文本并返回；失败按 security.sti.fail_open 处理
+    }
+    // 门 2：内容安全/PII 输出审查，独立于 STI
+    if pipeline.should_review_output_for(&session.tenant_id, &text, session.session_risk_score) {
+        match pipeline.review_output(session, tool_name, &text).await {
+            Ok(eval_resp) => { /* 按 disposal 执行 redact / omit / reject / warn */ }
+            Err(_) => { /* 按 security.output_review.fail_open 处理 */ }
         }
     }
 }
 ```
 
-**配置**：
+**配置**（STI 与 output_review 已解耦，各有独立开关、阈值与 `fail_open`）：
 
 ```toml
 # virbius-mcp-proxy.toml
 [security.output_review]
 enabled = true
-min_text_length = 512
+min_text_length = 128
 min_risk_score = 50
+fail_open = true
+
+[security.sti]
+enabled = true
+min_text_length = 128          # 非外部工具门槛；外部数据工具见下方豁免
+min_risk_score = 50
+external_tools_exempt = true   # 外部数据工具任意非空白返回均送 STI，不受长度限制
+external_tools = []            # 追加外部工具名，与内置名单合并
 fail_open = true
 ```
 
-**成本控制**：PII/凭据检测为规则+正则，无 LLM 调用。内容安全检测复用 VirbiusGuard 小模型，仅高风险触发（输出 >512 字符 或 session_risk > 50），非每次调用。
+**成本控制**：PII/凭据检测为规则+正则，无 LLM 调用。内容安全检测复用 VirbiusGuard 小模型，仅高风险触发（输出 ≥128 字符 或 session_risk ≥ 50），非每次调用。
 
 ### 2.11 参数变换（arg_transforms）
 

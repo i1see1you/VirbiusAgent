@@ -44,7 +44,8 @@ class PromptInjectionDetectorTest {
                 5000,
                 true,
                 List.of("Jailbreak", "Agent Tool Misuse"),
-                exclude);
+                exclude,
+                List.of());
     }
 
     private PromptInjectionDetector detector(List<String> exclude) {
@@ -131,7 +132,7 @@ class PromptInjectionDetectorTest {
     void disabledSkipsLlmEntirely() {
         GuardDetectProperties off = new GuardDetectProperties(
                 false, true, INJ_PROMPT, INJ_PROMPT, 512, 8192, 5000, true,
-                List.of("Jailbreak"), List.of("PII"));
+                List.of("Jailbreak"), List.of("PII"), List.of());
         PromptInjectionDetector d =
                 new PromptInjectionDetector(off, llmClient, new PromptAuditJsonParser(new ObjectMapper()));
 

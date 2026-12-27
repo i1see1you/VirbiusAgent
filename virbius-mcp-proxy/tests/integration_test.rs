@@ -24,7 +24,7 @@ use tracing::debug;
 use virbius_mcp_proxy::audit::{AuditBackend, AuditSink};
 use virbius_mcp_proxy::config::UpstreamEntry;
 use virbius_mcp_proxy::config::{
-    FailoverConfig, FallbackPolicy, FastPathConfig, OutputReviewConfig,
+    FailoverConfig, FallbackPolicy, FastPathConfig, OutputReviewConfig, StiReviewConfig,
 };
 use virbius_mcp_proxy::egress::EgressClient;
 use virbius_mcp_proxy::pipeline::SecurityPipeline;
@@ -210,6 +210,7 @@ async fn setup_proxy_with_fallback(upstream_url: &str, fallback: FallbackPolicy)
         fallback,
         audit,
         OutputReviewConfig::default(),
+        StiReviewConfig::default(),
     ));
 
     let egress_client = EgressClient::new(30, 50);
@@ -896,6 +897,7 @@ async fn test_multi_upstream_no_conflict() {
         FallbackPolicy::MinimumPrivilege,
         audit,
         OutputReviewConfig::default(),
+        StiReviewConfig::default(),
     ));
 
     let trace_collector = Arc::new(TraceCollector::new(TraceBackend::Disabled));
@@ -1019,6 +1021,7 @@ async fn test_multi_upstream_name_conflict() {
         FallbackPolicy::MinimumPrivilege,
         audit,
         OutputReviewConfig::default(),
+        StiReviewConfig::default(),
     ));
 
     let trace_collector = Arc::new(TraceCollector::new(TraceBackend::Disabled));
@@ -1199,6 +1202,7 @@ async fn setup_proxy_fast_path(upstream_url: &str, pubkey: String) -> ProxyEnv {
         FallbackPolicy::MinimumPrivilege,
         audit,
         OutputReviewConfig::default(),
+        StiReviewConfig::default(),
     ));
     ProxyEnv {
         session_mgr,

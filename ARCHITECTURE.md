@@ -968,7 +968,7 @@ tag_tool_result()          ← Trust boundary tagging (existing)
   v
 review_tool_output()       ← Content security review (new)
   +-- extract_result_text()        extract text from resp.result.content[].text
-  +-- should_review_output()       conditional trigger: text.len() ≥ 512 || risk_score ≥ 50
+  +-- should_review_output()       conditional trigger: char_count ≥ 128 || risk_score ≥ 50
   +-- pipeline.review_output()    call POST /v1/evaluate { content, role: "output" }
   |   +-- Engine reuses PromptRunner (VirbiusGuard) + ScriptRuleRunner (groovy) -> PolicyMerger
   +-- if deny -> replace_result_text() replace with safety notice
@@ -988,7 +988,7 @@ Engine POST /v1/chat/completions { ..., virbius: { review_output: true, ... } }
 |------|------|---------|---------|
 | **PII leakage** | dlp/engine.rs entity recognition (`mask_pii_in_response`) | Each tool output | Desensitize then return + audit |
 | **Credential leakage** | Regex (API key/token/password patterns) + small model assistance | Each tool output | Desensitize then return + audit |
-| **Content safety** | VirbiusGuard small model (reuses Engine `prompt` runtime) | Output >512 characters or session_risk > 50 | block + audit + raise risk_score |
+| **Content safety** | VirbiusGuard small model (reuses Engine `prompt` runtime) | Output ≥128 characters or session_risk ≥ 50 | block + audit + raise risk_score |
 | **Policy compliance** | Groovy rule engine (scene-related output constraints) | Each tool output | block or challenge + audit |
 
 **Division of labor with STI Taint**:
@@ -1033,7 +1033,7 @@ pub fn should_review_output(&self, text: &str, session_risk_score: u32) -> bool 
     if !self.output_review.enabled {
         return false;
     }
-    text.len() >= self.output_review.min_text_length
+    text.chars().count() >= self.output_review.min_text_length
         || session_risk_score >= self.output_review.min_risk_score
 }
 ```
@@ -1048,36 +1048,44 @@ async fn review_tool_output(
     pipeline: &SecurityPipeline,
 ) {
     let text = extract_result_text(resp);
-    if text.is_empty() || !pipeline.should_review_output(&text, session.session_risk_score) {
+    if text.trim().is_empty() {
         return;
     }
-    match pipeline.review_output(session, tool_name, &text).await {
-        Ok(eval_resp) => {
-            if eval_resp.effective_action == "block" || eval_resp.effective_action == "deny" {
-                replace_result_text(resp, &format!("[Content blocked: {}]", ...));
-            }
-        }
-        Err(_) => {
-            if !cfg.fail_open {
-                replace_result_text(resp, "[Content blocked: safety review unavailable]");
-            }
+    // Gate 1: STI (indirect prompt injection), independent of output_review
+    if pipeline.should_check_sti_for(&session.tenant_id, tool_name, &text, session.session_risk_score) {
+        // /v1/evaluate/tool-result; block replaces text and returns;
+        // error honors security.sti.fail_open
+    }
+    // Gate 2: content safety / DLP output review, independent of STI
+    if pipeline.should_review_output_for(&session.tenant_id, &text, session.session_risk_score) {
+        match pipeline.review_output(session, tool_name, &text).await {
+            Ok(eval_resp) => { /* apply disposal: redact / omit / reject / warn */ }
+            Err(_) => { /* honors security.output_review.fail_open */ }
         }
     }
 }
 ```
 
-**Configuration**:
+**Configuration** (STI and output_review are decoupled — each has its own switch, thresholds and `fail_open`):
 
 ```toml
 # virbius-mcp-proxy.toml
 [security.output_review]
 enabled = true
-min_text_length = 512
+min_text_length = 128
 min_risk_score = 50
+fail_open = true
+
+[security.sti]
+enabled = true
+min_text_length = 128          # non-external tools; external data tools are exempt below
+min_risk_score = 50
+external_tools_exempt = true   # any non-blank return from external data tools is STI-checked
+external_tools = []            # extra external tool names merged with built-in list
 fail_open = true
 ```
 
-**Cost control**: PII/credential detection uses rules + regex, no LLM call. Content safety detection reuses VirbiusGuard small model, only triggered on high risk (output >512 characters or session_risk > 50), not on every call.
+**Cost control**: PII/credential detection uses rules + regex, no LLM call. Content safety detection reuses VirbiusGuard small model, only triggered on high risk (output ≥128 characters or session_risk ≥ 50), not on every call.
 
 ### 2.11 Argument Transforms (arg_transforms)
 

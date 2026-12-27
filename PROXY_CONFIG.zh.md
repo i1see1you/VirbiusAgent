@@ -125,10 +125,23 @@ Proxy 启动时按以下顺序查找配置文件，找到第一个即加载：
 
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `enabled` | bool | `true` | 启用输出内容 LLM 审查 |
-| `min_text_length` | usize | `512` | 触发审查的最小文本长度 |
+| `enabled` | bool | `true` | 启用输出内容 LLM 审查（`role=output`）。关闭此项**不会**关闭 STI |
+| `min_text_length` | usize | `128` | 触发审查的最小文本长度（字符数） |
 | `min_risk_score` | u32 | `50` | 触发审查的最小会话风险分 |
 | `fail_open` | bool | `true` | Engine 不可用时放行输出（false 则阻断） |
+
+**`[security.sti]` — 工具返回 STI 间接注入审查（独立于 `output_review`）：**
+
+| 字段 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `enabled` | bool | `true` | 启用经引擎 `/v1/evaluate/tool-result` 的 STI 检测 |
+| `min_text_length` | usize | `128` | 非外部工具触发 STI 的最小文本长度（字符数） |
+| `min_risk_score` | u32 | `50` | 触发 STI 的最小会话风险分（达到即不限长度） |
+| `external_tools_exempt` | bool | `true` | 外部数据工具豁免长度/风险门槛（任何非空白返回均送 STI） |
+| `external_tools` | string[] | `[]` | 追加外部工具名（与内置 30 个合并；忽略大小写、剥离最后一个 `__` 或 `/` 前的命名空间前缀）。短于 128 字符的私有工具需同步配置引擎侧 `VIRBIUS_TAINT_EXTERNAL_TOOLS` |
+| `fail_open` | bool | `true` | STI 接口失败时放行原工具结果（false 则替换为阻断提示） |
+
+> 若该租户在 Redis 中存在 Control 下发的策略快照，快照中的 `output_review` / `sti` 段会覆盖本地对应段。老版本 Control 下发的快照缺少 `sti` 字段时，STI 回退为「启用 + 外部工具豁免 + 128 字符门槛」，不会被 `output_review.enabled=false` 连带关闭。
 
 ---
 
@@ -208,6 +221,13 @@ export VIRBIUS_UPSTREAMS='[{"name":"fs","url":"http://localhost:8001","sse_path"
 | `VIRBIUS_LICENSE_PUBLIC_KEY` | `security.license_public_key` |
 | `VIRBIUS_LICENSE_FILE` | `security.license_file` |
 | `VIRBIUS_FALLBACK_POLICY` | `security.fallback_policy` |
+| `VIRBIUS_OUTPUT_REVIEW_MIN_TEXT_LENGTH` | `security.output_review.min_text_length`（默认 `128` 字符；只控制 `review_output`，不影响 STI） |
+| `VIRBIUS_STI_ENABLED` | `security.sti.enabled`（`true`/`1` 或 `false`/`0`） |
+| `VIRBIUS_STI_MIN_TEXT_LENGTH` | `security.sti.min_text_length`（默认 `128` 字符，非外部工具） |
+| `VIRBIUS_STI_MIN_RISK_SCORE` | `security.sti.min_risk_score`（默认 `50`） |
+| `VIRBIUS_STI_EXTERNAL_TOOLS_EXEMPT` | `security.sti.external_tools_exempt`（`true`/`1` 或 `false`/`0`） |
+| `VIRBIUS_STI_EXTERNAL_TOOLS` | `security.sti.external_tools`（逗号分隔的追加外部工具名，与内置名单合并） |
+| `VIRBIUS_STI_FAIL_OPEN` | `security.sti.fail_open`（`true`/`1` 或 `false`/`0`） |
 | `VIRBIUS_AUTH_CONTROL_URL` | `auth.control_base_url`（evaluate-token 换取）。未设置时先取配置文件里的值，再回退到 `VIRBIUS_CONTROL_URL`——引擎拒绝裸 `/v1/evaluate`，auth 地址为空意味着拿不到 token，旧行为会 fail-open。 |
 
 ### 单一基地址（可选，opt-in）
@@ -282,8 +302,16 @@ engine_timeout_ms = 10000
 
 [security.output_review]
 enabled = true
-min_text_length = 512
+min_text_length = 128
 min_risk_score = 50
+fail_open = true
+
+[security.sti]
+enabled = true
+min_text_length = 128
+min_risk_score = 50
+external_tools_exempt = true
+external_tools = []
 fail_open = true
 
 # Audit — Kafka
@@ -374,8 +402,16 @@ engine_timeout_ms = 10000
 
 [security.output_review]
 enabled = true
-min_text_length = 512
+min_text_length = 128
 min_risk_score = 50
+fail_open = true
+
+[security.sti]
+enabled = true
+min_text_length = 128
+min_risk_score = 50
+external_tools_exempt = true
+external_tools = []
 fail_open = true
 
 # Audit — Kafka

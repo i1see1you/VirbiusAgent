@@ -2635,7 +2635,7 @@ The original design (ARCHITECTURE.md §2.10) proposed creating a new `OutputRevi
 |-----------|-----------|-------------------|------------|----------|
 | **PII leak** | DLP entity recognition (`mask_pii_in_response`) | Every tool output | Desensitize and return + audit | No |
 | **Credential leak** | Regex + small model assistance | Every tool output | Desensitize and return + audit | No (regex primarily) |
-| **Content safety** | VirbiusGuard small model (reuses Engine `prompt` runtime) | Output >512 chars or session_risk > 50 | block + audit + risk_delta | Yes (high risk only) |
+| **Content safety** | VirbiusGuard small model (reuses Engine `prompt` runtime) | Output ≥128 chars or session_risk ≥ 50 | block + audit + risk_delta | Yes (high risk only) |
 | **Policy compliance** | Groovy rule engine (scene constraints) | Every tool output | block or challenge + audit | No |
 
 #### 13.7.3 Implementation Architecture
@@ -2652,7 +2652,7 @@ tag_tool_result()          ← Trust boundary tags (existing)
   ▼
 review_tool_output()       ← Content safety review (new)
   ├── extract_result_text()        Extract text from resp.result.content[].text
-  ├── should_review_output()       Conditional trigger: text.len() ≥ 512 || risk_score ≥ 50
+  ├── should_review_output()       Conditional trigger: char_count ≥ 128 || risk_score ≥ 50
   ├── pipeline.review_output()     Call POST /v1/evaluate { content, role: "output" }
   |   └── Engine reuses PromptRunner (VirbiusGuard) + ScriptRuleRunner (groovy) → PolicyMerger
   └── If deny → replace_result_text() replace with safety prompt
@@ -2684,7 +2684,7 @@ Engine POST /v1/chat/completions { ..., virbius: { review_output: true, ... } }
 # virbius-mcp-proxy.toml
 [security.output_review]
 enabled = true
-min_text_length = 512       # text length ≥ this value triggers LLM review
+min_text_length = 128       # text length ≥ this value triggers LLM review
 min_risk_score = 50         # session risk score ≥ this value triggers LLM review
 fail_open = true            # whether to allow when Engine is unavailable
 ```

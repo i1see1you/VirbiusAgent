@@ -2634,7 +2634,7 @@ injection_threshold = 0.7         # 注入检测置信度阈值
 |------|------|---------|---------|----------|
 | **PII 泄露** | DLP 实体识别（`mask_pii_in_response`） | 每次工具输出 | 脱敏后返回 + 审计 | 否 |
 | **凭据泄露** | 正则 + 小模型辅助 | 每次工具输出 | 脱敏后返回 + 审计 | 否（正则为主） |
-| **内容安全** | VirbiusGuard 小模型（复用 Engine `prompt` runtime） | 输出 >512 字符 或 session_risk > 50 | block + 审计 + risk_delta | 是（仅高风险） |
+| **内容安全** | VirbiusGuard 小模型（复用 Engine `prompt` runtime） | 输出 ≥128 字符 或 session_risk ≥ 50 | block + 审计 + risk_delta | 是（仅高风险） |
 | **策略合规** | Groovy 规则引擎（场景约束） | 每次工具输出 | block 或 challenge + 审计 | 否 |
 
 #### 13.7.3 实现架构
@@ -2651,7 +2651,7 @@ tag_tool_result()          ← 信任边界标签（已有）
   ▼
 review_tool_output()       ← 内容安全审查（新增）
   ├── extract_result_text()        从 resp.result.content[].text 提取文本
-  ├── should_review_output()       条件触发：text.len() ≥ 512 || risk_score ≥ 50
+  ├── should_review_output()       条件触发：字符数 ≥ 128 || risk_score ≥ 50
   ├── pipeline.review_output()    调用 POST /v1/evaluate { content, role: "output" }
   │   └── Engine 复用 PromptRunner (VirbiusGuard) + ScriptRuleRunner (groovy) → PolicyMerger
   └── 若 deny → replace_result_text() 替换为安全提示
@@ -2683,7 +2683,7 @@ Engine POST /v1/chat/completions { ..., virbius: { review_output: true, ... } }
 # virbius-mcp-proxy.toml
 [security.output_review]
 enabled = true
-min_text_length = 512       # 文本长度 ≥ 此值时触发 LLM 审查
+min_text_length = 128       # 文本长度 ≥ 此值时触发 LLM 审查
 min_risk_score = 50         # 会话风险分 ≥ 此值时触发 LLM 审查
 fail_open = true            # Engine 不可用时是否放行
 ```

@@ -20,6 +20,43 @@ class ProxyPolicyServiceTest {
         @SuppressWarnings("unchecked")
         Map<String, Object> memory = (Map<String, Object>) policy.get("memory");
         assertEquals(false, memory.get("enabled"));
+        Map<String, Object> review = (Map<String, Object>) policy.get("output_review");
+        assertEquals(128, review.get("min_text_length"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> sti = (Map<String, Object>) policy.get("sti");
+        assertEquals(true, sti.get("enabled"));
+        assertEquals(128, sti.get("min_text_length"));
+        assertEquals(50, sti.get("min_risk_score"));
+        assertEquals(true, sti.get("external_tools_exempt"));
+        assertEquals(List.of(), sti.get("external_tools"));
+        assertEquals(true, sti.get("fail_open"));
+    }
+
+    @Test
+    void stiPolicyIndependentFromOutputReview() {
+        Map<String, Object> policy = ProxyPolicyService.normalize(Map.of(
+                "output_review", Map.of("enabled", false, "min_text_length", 512),
+                "sti", Map.of(
+                        "enabled", true,
+                        "min_text_length", 0,
+                        "min_risk_score", 60,
+                        "external_tools_exempt", true,
+                        "external_tools", List.of("corp_fetch", " "),
+                        "fail_open", false)));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> review = (Map<String, Object>) policy.get("output_review");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> sti = (Map<String, Object>) policy.get("sti");
+        assertEquals(false, review.get("enabled"));
+        assertEquals(512, review.get("min_text_length"));
+        assertEquals(true, sti.get("enabled"));
+        assertEquals(0, sti.get("min_text_length"));
+        assertEquals(60, sti.get("min_risk_score"));
+        assertEquals(List.of("corp_fetch"), sti.get("external_tools"));
+        assertEquals(false, sti.get("fail_open"));
+
+        assertThrows(BusinessException.class, () -> ProxyPolicyService.normalize(
+                Map.of("sti", Map.of("min_risk_score", 101))));
     }
 
     @Test
