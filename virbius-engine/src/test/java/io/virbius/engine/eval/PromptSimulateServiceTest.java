@@ -32,9 +32,9 @@ class PromptSimulateServiceTest {
     void setUp() {
         llmClient = mock(PromptLlmClient.class);
         llmProps = new PromptLlmProperties("http://127.0.0.1:11434", "m", "/v1/chat/completions", 3000, true,
-                "<|im_start|>", "", null, Map.of("Violent", "prompt-violent"));
+                "<|im_start|>", "", null, Map.of("Violent", "prompt-violent"), null);
         auditParser = new PromptAuditJsonParser(new ObjectMapper());
-        service = new PromptSimulateService(llmProps, llmClient, auditParser, judgeRegistry(List.of()));
+        service = new PromptSimulateService(llmProps, llmClient, auditParser, new PromptCategoryResolver(llmProps), judgeRegistry(List.of()));
     }
 
     @Test
@@ -162,7 +162,7 @@ class PromptSimulateServiceTest {
         FakeBackend backend = new FakeBackend();
         backend.answer = PromptJudgeBackend.JudgeAnswer.probability(0.8);
         PromptSimulateService judgeService =
-                new PromptSimulateService(llmProps, llmClient, auditParser, judgeRegistry(List.of(backend)));
+                new PromptSimulateService(llmProps, llmClient, auditParser, new PromptCategoryResolver(llmProps), judgeRegistry(List.of(backend)));
 
         PromptSimulateResponseDto resp = judgeService.simulate(new PromptSimulateRequestDto(
                 "e2e-judge-fund", judgeBody("fail_open", false), "E2E", "请推荐一只基金"));
@@ -183,7 +183,7 @@ class PromptSimulateServiceTest {
         FakeBackend backend = new FakeBackend();
         backend.answer = PromptJudgeBackend.JudgeAnswer.probability(0.49);
         PromptSimulateService judgeService =
-                new PromptSimulateService(llmProps, llmClient, auditParser, judgeRegistry(List.of(backend)));
+                new PromptSimulateService(llmProps, llmClient, auditParser, new PromptCategoryResolver(llmProps), judgeRegistry(List.of(backend)));
 
         PromptSimulateResponseDto resp = judgeService.simulate(new PromptSimulateRequestDto(
                 "e2e-judge-fund", judgeBody("fail_open", false), "E2E", "hello"));
@@ -198,7 +198,7 @@ class PromptSimulateServiceTest {
     void invalidJudgeBodyDoesNotCallBackendOrCategoryLlm() {
         FakeBackend backend = new FakeBackend();
         PromptSimulateService judgeService =
-                new PromptSimulateService(llmProps, llmClient, auditParser, judgeRegistry(List.of(backend)));
+                new PromptSimulateService(llmProps, llmClient, auditParser, new PromptCategoryResolver(llmProps), judgeRegistry(List.of(backend)));
 
         PromptSimulateResponseDto resp = judgeService.simulate(new PromptSimulateRequestDto(
                 "e2e-judge-fund", "{\"mode\":\"judge\"", "E2E", "hello"));
@@ -215,7 +215,7 @@ class PromptSimulateServiceTest {
         FakeBackend backend = new FakeBackend();
         backend.result = PromptJudgeBackend.JudgeResult.failed("down", 7);
         PromptSimulateService judgeService =
-                new PromptSimulateService(llmProps, llmClient, auditParser, judgeRegistry(List.of(backend)));
+                new PromptSimulateService(llmProps, llmClient, auditParser, new PromptCategoryResolver(llmProps), judgeRegistry(List.of(backend)));
 
         PromptSimulateResponseDto resp = judgeService.simulate(new PromptSimulateRequestDto(
                 "e2e-judge-fund", judgeBody("fail_open", false), "E2E", "hello"));
@@ -233,7 +233,7 @@ class PromptSimulateServiceTest {
         FakeBackend backend = new FakeBackend();
         backend.result = PromptJudgeBackend.JudgeResult.failed("down", 9);
         PromptSimulateService judgeService =
-                new PromptSimulateService(llmProps, llmClient, auditParser, judgeRegistry(List.of(backend)));
+                new PromptSimulateService(llmProps, llmClient, auditParser, new PromptCategoryResolver(llmProps), judgeRegistry(List.of(backend)));
 
         PromptSimulateResponseDto resp = judgeService.simulate(new PromptSimulateRequestDto(
                 "e2e-judge-fund", judgeBody("fail_closed", true), "E2E", "hello"));
@@ -243,6 +243,49 @@ class PromptSimulateServiceTest {
         assertTrue(resp.errorApplied());
         assertEquals("fail_closed", resp.errorPolicy());
         assertEquals("down", resp.error());
+    }
+
+    @Test
+    void errorWhenLlmReturnsUnparseableText() {
+        when(llmClient.completeDetail(any(), any()))
+                .thenReturn(new PromptLlmClient.CompleteResult("<html>502 Bad Gateway</html>", null));
+
+        PromptSimulateResponseDto resp = service.simulate(new PromptSimulateRequestDto(
+                "prompt-violent", "body", "VIOLENT", "hello"));
+
+        assertFalse(resp.hit());
+        assertFalse(resp.llmHitRule());
+        assertTrue(resp.error() != null && resp.error().startsWith("LLM response parse failed"));
+        assertNull(resp.errorPolicy());
+        assertFalse(resp.errorApplied());
+    }
+
+    @Test
+    void triggeredIdFallbackAndNormalizationResolveDraftRule() {
+        when(llmClient.completeDetail(any(), any()))
+                .thenReturn(new PromptLlmClient.CompleteResult(
+                        "{\"hit_rule\": true, \"triggered_id\": \" jailbreak \", \"reason\": \"verbose explanation\"}", null));
+
+        PromptSimulateResponseDto resp = service.simulate(new PromptSimulateRequestDto(
+                "prompt-jailbreak", "body", "JAILBREAK", "hello"));
+
+        assertTrue(resp.hit());
+        assertTrue(resp.llmHitRule());
+        assertNull(resp.error());
+        assertEquals("verbose explanation", resp.reason());
+    }
+
+    @Test
+    void positiveHitWithoutCategoryKeepsExistingNonHitSimulationShape() {
+        when(llmClient.completeDetail(any(), any()))
+                .thenReturn(new PromptLlmClient.CompleteResult("{\"hit_rule\": true}", null));
+
+        PromptSimulateResponseDto resp = service.simulate(new PromptSimulateRequestDto(
+                "prompt-violent", "body", "VIOLENT", "hello"));
+
+        assertFalse(resp.hit());
+        assertTrue(resp.llmHitRule());
+        assertNull(resp.error());
     }
 
     private static String judgeBody(String onError, boolean ready) {

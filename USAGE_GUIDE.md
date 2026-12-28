@@ -711,6 +711,7 @@ Rules are the core security policies. Each rule belongs to one of the four layer
 | `rule_id` | Unique identifier |
 | `runtime` | `lua-dsl`, `dlp-dsl`, `lua`, `prompt`, `groovy`, `falco` |
 | `bind_scope` | `global`, `tool`, `service(app_ids)` |
+| `roles` | Optional prompt-rule filter: `input`, `output`, `tool_call`; orthogonal to `bind_scope`. Missing means all roles |
 | `intent` | `deny`, `allow`, `challenge`, `review` |
 | `risk` | Numeric risk score (0-100) |
 | `reason` | Human-readable reason for the decision |
@@ -718,7 +719,11 @@ Rules are the core security policies. Each rule belongs to one of the four layer
 | `rollout` | Rollout state: `draft`, `dry_run`, `canary`, `full`, `disabled` |
 | `is_async` | If true, the rule runs in the async lane (must be `intent=allow`) and a hit fires an async action instead of an inline decision |
 
-**Prompt rules (`runtime=prompt`):** the ten built-in category rules (`prompt-violent`, `prompt-illegal`, `prompt-sexual`, `prompt-pii`, `prompt-self-harm`, `prompt-unethical`, `prompt-political`, `prompt-copyright`, `prompt-jailbreak`, `prompt-agent`) keep using the guard LLM category path. Any other rule id is a **judge** rule and must carry a judge body:
+**Prompt rules (`runtime=prompt`):** the ten built-in category rules (`prompt-violent`, `prompt-illegal`, `prompt-sexual`, `prompt-pii`, `prompt-self-harm`, `prompt-unethical`, `prompt-political`, `prompt-copyright`, `prompt-jailbreak`, `prompt-agent`) keep using the guard LLM category path. Any other rule id is a **judge** rule and must carry a judge body.
+
+Category evaluation is entirely rule-driven: no applicable category rules means no VirbiusGuard call and no main-content category verdict. New tenants are not seeded automatically; see `docs/默认规则清单.md` for the recommended rules and role bindings. Sync and async category rules share one bounded scan: short content makes one guard call; content over `virbius.prompt-llm.long-prompt.window-chars` (default 2048 Java UTF-16 code units) uses head/tail/middle windows for at most three calls with identical-slice deduplication, and each lane emits at most one category signal. Gaps may remain between the three windows; this is not full-document scanning. A known category fires only its bound rule (labels are matched case/whitespace-insensitively, with `triggered_id` fallback when `reason` is unmapped); an unknown positive category (including a positive hit without a category) fails safe as `PROMPT_INJECTION` on the synchronous path, inheriting the rollout template of the bound sync category rules (full blocks, canary follows the session bucket, dry_run degrades to review). LLM failure (transport error, empty response or an unparseable/out-of-contract response) follows `prompt-llm.fail-open`, with deterministic `PROMPT_LLM_UNAVAILABLE` on the synchronous path when fail-closed and the same rollout handling; the async lane never produces a synchronous fallback verdict or async action. Session risk only counts signals effectively enforced for the current session (full or in-bucket canary). `PromptInjectionDetector` remains in use for attachment chunks and `/v1/memory/check`, not as a hidden second main-content audit.
+
+Judge body schema:
 
 | Judge body field | Rule |
 |------------------|------|
@@ -929,7 +934,7 @@ Gateway Lua API reference:
 
 Prompt rules come in two flavors, selected by `rule_id`:
 
-- **Built-in category rules** (`prompt-violent`, `prompt-illegal`, `prompt-sexual`, `prompt-pii`, `prompt-self-harm`, `prompt-unethical`, `prompt-political`, `prompt-copyright`, `prompt-jailbreak`, `prompt-agent`): a natural-language description; the engine's guard LLM classifies the input against the built-in category mapping. These only need `bind_scope` and the description — no conditions, lists or cumulatives.
+- **Built-in category rules** (`prompt-violent`, `prompt-illegal`, `prompt-sexual`, `prompt-pii`, `prompt-self-harm`, `prompt-unethical`, `prompt-political`, `prompt-copyright`, `prompt-jailbreak`, `prompt-agent`): a natural-language description; the engine's guard LLM classifies the input against the built-in category mapping. Configure `bind_scope`, optional `roles`, and the description — no conditions, lists or cumulatives. If no category rule matches the tenant and role, no guard call is made.
 - **Judge rules** (any other `rule_id`): the console/API stores a structured judge body (`version`, `mode`, `criterion`, `examples`, `threshold`, `on_error`, `enforcement_ready`) and the engine calls the configured judge backend; a hit requires `probability >= threshold`. See §4.5 for the body schema.
 
 **Examples** (built-in category wording):

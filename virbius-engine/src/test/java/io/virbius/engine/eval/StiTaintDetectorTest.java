@@ -15,6 +15,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.virbius.engine.config.GuardDetectProperties;
 import io.virbius.engine.eval.PromptLlmClient.CompleteResult;
 import io.virbius.engine.eval.StiTaintDetector.TaintResult;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -50,7 +51,7 @@ class StiTaintDetectorTest {
                 List.of("PII", "Agent Tool Misuse"),
                 List.of());
         llmClient = mock(PromptLlmClient.class);
-        detector = new StiTaintDetector(props, llmClient, new PromptAuditJsonParser(new ObjectMapper()));
+        detector = new StiTaintDetector(props, llmClient, new PromptAuditJsonParser(new ObjectMapper()), new SimpleMeterRegistry());
     }
 
     @Test
@@ -104,7 +105,7 @@ class StiTaintDetectorTest {
                 List.of("PII", "Agent Tool Misuse"),
                 List.of());
         StiTaintDetector customDetector =
-                new StiTaintDetector(custom, llmClient, new PromptAuditJsonParser(new ObjectMapper()));
+                new StiTaintDetector(custom, llmClient, new PromptAuditJsonParser(new ObjectMapper()), new SimpleMeterRegistry());
 
         when(llmClient.completeDetail(any(), any()))
                 .thenReturn(new CompleteResult("{\"hit_rule\": true, \"triggered_id\": \"Jailbreak\"}", null));
@@ -210,7 +211,7 @@ class StiTaintDetectorTest {
                 List.of("Jailbreak", "Agent Tool Misuse"), List.of("PII"),
                 List.of("Corp_Reader", "mcp__acme__custom_fetch", "  "));
         StiTaintDetector customDetector =
-                new StiTaintDetector(custom, llmClient, new PromptAuditJsonParser(new ObjectMapper()));
+                new StiTaintDetector(custom, llmClient, new PromptAuditJsonParser(new ObjectMapper()), new SimpleMeterRegistry());
 
         when(llmClient.completeDetail(any(), any()))
                 .thenReturn(new CompleteResult("{\"hit_rule\": true, \"triggered_id\": \"Jailbreak\"}", null));
@@ -224,6 +225,47 @@ class StiTaintDetectorTest {
         assertFalse(customDetector.detect("write_file", "ok", 0).tainted());
 
         verify(llmClient, times(3)).completeDetail(any(), any());
+    }
+
+    @Test
+    void nonBlankGarbageFollowsFailOpenPolicy() {
+        when(llmClient.completeDetail(any(), any()))
+                .thenReturn(new CompleteResult("<html>502 Bad Gateway</html>", null));
+
+        TaintResult open = detector.detect("http_get", "<html>502 Bad Gateway</html>", 0);
+        assertFalse(open.tainted());
+        assertEquals("allow", open.action());
+
+        GuardDetectProperties closed = new GuardDetectProperties(
+                true, true, SYS_PROMPT, SYS_PROMPT, 128, 8192, 5000, false,
+                List.of("Jailbreak", "Agent Tool Misuse"),
+                List.of("PII", "Agent Tool Misuse"),
+                List.of());
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        StiTaintDetector closedDetector = new StiTaintDetector(
+                closed, llmClient, new PromptAuditJsonParser(new ObjectMapper()), registry);
+        TaintResult blocked = closedDetector.detect("http_get", "<html>502 Bad Gateway</html>", 0);
+        assertTrue(blocked.tainted());
+        assertEquals("block", blocked.action());
+        assertEquals("llm_unavailable", blocked.detectedPattern());
+        assertEquals(
+                1.0,
+                registry.get("virbius.guard_detector.failures")
+                        .tag("detector", "sti_taint")
+                        .tag("kind", "parse_error")
+                        .tag("policy", "fail_closed")
+                        .counter()
+                        .count());
+    }
+
+    @Test
+    void blockingCategoryMatchingIsCaseInsensitive() {
+        when(llmClient.completeDetail(any(), any()))
+                .thenReturn(new CompleteResult("{\"hit_rule\": true, \"triggered_id\": \"jailbreak\"}", null));
+
+        TaintResult r = detector.detect("http_get", LONG_RESULT, 0);
+        assertTrue(r.tainted());
+        assertEquals("block", r.action());
     }
 
     @Test

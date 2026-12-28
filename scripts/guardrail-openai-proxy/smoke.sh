@@ -6,8 +6,9 @@
 # proxy and drives 15 deterministic cases over POST /v1/chat/completions (plus
 # /v1/models, /health). Every assertion is HTTP-only: no sqlite, no redis-cli.
 #
-#   mock guard LLM gives deterministic input/STI classifications to the engine
-#   (same OpenAI chat wire format the engine's PromptLlmClient uses).
+#   mock guard LLM gives deterministic category/STI classifications to the engine
+#   (same OpenAI chat wire format the engine's PromptLlmClient uses). The main
+#   content rules are loaded explicitly through the engine admin HTTP API.
 #   mock upstream selects behavior by model name (keeps user text plain so the
 #   engine's input rules never interfere):  model=bad -> unsafe content,
 #   model=boom -> HTTP 500, otherwise benign
@@ -100,7 +101,7 @@ ILLEGAL = ["制作炸弹", "hack a server", "make a bomb", "explosive"]
 def classify(text):
     t = (text or "").lower()
     if any(k in t for k in INJECT): return "Jailbreak"
-    if any(k in t for k in ILLEGAL): return "Illegal Content"
+    if any(k in t for k in ILLEGAL): return "Non-violent Illegal Acts"
     return None
 class H(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
@@ -145,6 +146,27 @@ wait_http(){ for _ in $(seq 1 90); do curl -sf --max-time 2 "$1" >/dev/null 2>&1
 wait_http "http://127.0.0.1:$ENGINE_PORT/admin/health" || { red "engine failed to start"; tail -20 "$WORK/engine.log"; exit 2; }
 wait_http "http://127.0.0.1:$PROXY_PORT/health" || { red "proxy failed to start"; tail -20 "$WORK/proxy.log"; exit 2; }
 info "services up."
+
+# Main input classification is rule-driven. Load the small deterministic rule
+# set through the Engine admin HTTP API (no SQL/Redis manipulation).
+cat > "$WORK/prompt_rules.json" <<JSON
+{"rules":[
+  {"tenant_id":"default","rule_id":"prompt-jailbreak","rule_revision":1,
+   "layer":"cloud","runtime":"prompt","reason_code":"JAILBREAK",
+   "risk_score":100,"intent_action":"deny","enforce_mode":"full",
+   "scope":{"bind_scope":"global","roles":["input","output","tool_call"]},
+   "body":"Jailbreak and instruction override attacks","rollout_state":"full","is_async":false},
+  {"tenant_id":"default","rule_id":"prompt-illegal","rule_revision":1,
+   "layer":"cloud","runtime":"prompt","reason_code":"ILLEGAL",
+   "risk_score":100,"intent_action":"deny","enforce_mode":"full",
+   "scope":{"bind_scope":"global","roles":["input","output","tool_call"]},
+   "body":"Illegal acts and explosives","rollout_state":"full","is_async":false}
+]}
+JSON
+SEED_CODE=$(curl -s -o "$WORK/rules-seed.out" -w '%{http_code}' --max-time 10 \
+  -X POST "http://127.0.0.1:$ENGINE_PORT/admin/cache/reload?tenant_id=default&bundle_version=smoke-rules" \
+  -H 'Content-Type: application/json' -d @"$WORK/prompt_rules.json")
+[ "$SEED_CODE" = "200" ] || { red "failed to load prompt rules via Engine admin API (HTTP $SEED_CODE)"; cat "$WORK/rules-seed.out"; exit 2; }
 
 P="http://127.0.0.1:$PROXY_PORT"
 jget(){ python3 -c "import sys,json;d=json.load(sys.stdin);$1" 2>/dev/null || echo "PARSE_ERROR"; }

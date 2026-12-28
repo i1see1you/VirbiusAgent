@@ -25,16 +25,19 @@ public class PromptSimulateService {
     private final PromptLlmProperties llmProps;
     private final PromptLlmClient llmClient;
     private final PromptAuditJsonParser auditParser;
+    private final PromptCategoryResolver categoryResolver;
     private final PromptJudgeBackendRegistry judgeRegistry;
 
     public PromptSimulateService(
             PromptLlmProperties llmProps,
             PromptLlmClient llmClient,
             PromptAuditJsonParser auditParser,
+            PromptCategoryResolver categoryResolver,
             PromptJudgeBackendRegistry judgeRegistry) {
         this.llmProps = llmProps;
         this.llmClient = llmClient;
         this.auditParser = auditParser;
+        this.categoryResolver = categoryResolver;
         this.judgeRegistry = judgeRegistry;
     }
 
@@ -70,12 +73,18 @@ public class PromptSimulateService {
         }
 
         PromptAuditResult audit = auditParser.parse(assistant);
+        if (audit.isInvalid()) {
+            String detail = audit.error() != null ? audit.error() : "invalid LLM response";
+            return new PromptSimulateResponseDto(
+                    false, false, null, null, assistant,
+                    "LLM response parse failed: " + detail,
+                    "category", null, null, null, null, null, false, null);
+        }
         boolean mapped = false;
-        Map<String, String> mapping = llmProps.categoryRuleMapping();
-        String category = audit.reason();
-        if (category != null) {
-            String mappedId = mapping.get(category);
-            mapped = ruleId.equals(mappedId);
+        PromptCategoryResolver.ResolvedCategory match =
+                categoryResolver.resolve(audit.reason(), audit.triggeredId());
+        if (match != null) {
+            mapped = ruleId.equals(match.ruleId());
         }
         boolean hit = audit.hitRule() && mapped;
         return new PromptSimulateResponseDto(

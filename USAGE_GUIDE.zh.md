@@ -703,6 +703,7 @@ curl -X POST http://localhost:8080/api/v1/admin/tenants/default/tools \
 | `rule_id` | 唯一标识符 |
 | `runtime` | `lua-dsl`、`dlp-dsl`、`lua`、`prompt`、`groovy`、`falco` |
 | `bind_scope` | `global`、`tool`、`service(app_ids)` |
+| `roles` | prompt 规则可选角色过滤：`input`、`output`、`tool_call`；与 `bind_scope` 正交，缺省表示不限制角色 |
 | `intent` | `deny`、`allow`、`challenge`、`review` |
 | `risk` | 数值风险分数（0-100） |
 | `reason` | 决策的人类可读原因 |
@@ -710,7 +711,11 @@ curl -X POST http://localhost:8080/api/v1/admin/tenants/default/tools \
 | `rollout` | 发布状态：`draft`、`dry_run`、`canary`、`full`、`disabled` |
 | `is_async` | 若为 true，规则在异步通道执行（必须 `intent=allow`），命中时触发异步动作而非内联决策 |
 
-**prompt 规则（`runtime=prompt`）：** 十个内置 category 规则（`prompt-violent`、`prompt-illegal`、`prompt-sexual`、`prompt-pii`、`prompt-self-harm`、`prompt-unethical`、`prompt-political`、`prompt-copyright`、`prompt-jailbreak`、`prompt-agent`）继续走 guard LLM 分类通道；其他 rule_id 一律是 **judge** 规则，必须携带 judge body：
+**prompt 规则（`runtime=prompt`）：** 十个内置 category 规则（`prompt-violent`、`prompt-illegal`、`prompt-sexual`、`prompt-pii`、`prompt-self-harm`、`prompt-unethical`、`prompt-political`、`prompt-copyright`、`prompt-jailbreak`、`prompt-agent`）继续走 guard LLM 分类通道；其他 rule_id 一律是 **judge** 规则，必须携带 judge body。
+
+category 评估完全由规则驱动：没有适用 category 规则时不会调用 VirbiusGuard，也不会产生主内容 category 判定。新 tenant 不会自动播种规则，推荐规则及角色绑定见 `docs/默认规则清单.md`。同步与异步 category 规则共享同一次有界扫描：短文本调用 guard 一次；超过 `virbius.prompt-llm.long-prompt.window-chars`（默认 2048 个 Java UTF-16 code unit）的内容按前/后/中三窗最多调用三次，相同切片去重，每个 lane 最多输出一个 category 信号。三窗之间可能仍有未覆盖区段，不是全文扫描。已知类别只命中已绑定规则（标签按大小写/空白归一，`reason` 未映射时回退 `triggered_id`）；未知正类别（含无类别正向命中）在同步路径以 `PROMPT_INJECTION` 安全兜底，其放量档位继承该角色绑定的同步 category 规则（full 阻断、canary 按会话桶生效、dry_run 降级 review）。LLM 故障（传输失败、空响应或无法按契约解析的输出）由 `prompt-llm.fail-open` 控制，fail-closed 时在同步路径返回确定性的 `PROMPT_LLM_UNAVAILABLE` 并遵循同样放量档位；异步 lane 不产生同步兜底或异步动作。会话风险只累计对当前会话实际生效（full 或 canary 桶内）的信号。`PromptInjectionDetector` 仅继续服务附件 chunk 和 `/v1/memory/check`，不再作为主内容的隐藏第二次审计。
+
+judge body 结构：
 
 | judge body 字段 | 规则 |
 |-----------------|------|
@@ -921,7 +926,7 @@ end
 
 提示规则按 `rule_id` 分两类：
 
-- **内置 category 规则**（`prompt-violent`、`prompt-illegal`、`prompt-sexual`、`prompt-pii`、`prompt-self-harm`、`prompt-unethical`、`prompt-political`、`prompt-copyright`、`prompt-jailbreak`、`prompt-agent`）：填写自然语言描述，引擎 guard LLM 按内置 category 映射分类；只需 `bind_scope` 和描述，无需条件、列表或累计值。
+- **内置 category 规则**（`prompt-violent`、`prompt-illegal`、`prompt-sexual`、`prompt-pii`、`prompt-self-harm`、`prompt-unethical`、`prompt-political`、`prompt-copyright`、`prompt-jailbreak`、`prompt-agent`）：填写自然语言描述，引擎 guard LLM 按内置 category 映射分类；配置 `bind_scope`、可选 `roles` 和描述即可，无需条件、列表或累计值。tenant 当前角色没有适用 category 规则时不会调用 guard。
 - **judge 规则**（其他任意 `rule_id`）：运营台/API 保存结构化 judge body（`version`、`mode`、`criterion`、`examples`、`threshold`、`on_error`、`enforcement_ready`），引擎调用配置的 judge backend；`probability >= threshold` 才算命中。body 结构见 §4.5。
 
 **示例**（内置 category 的描述口径）：

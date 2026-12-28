@@ -13,6 +13,7 @@ import io.virbius.engine.cache.RuleEntry;
 import io.virbius.engine.config.PromptJudgeProperties;
 import io.virbius.engine.config.PromptLlmProperties;
 import io.virbius.engine.config.TenantAwareTaskExecutor;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.virbius.engine.eval.judge.PromptJudgeBackend;
 import io.virbius.engine.eval.judge.PromptJudgeBackendRegistry;
 import io.virbius.policy.MatchContext;
@@ -161,12 +162,14 @@ class PromptRunnerJudgeTest {
                         PromptJudgeBackends.STARTLUX, backendConfig(true, backendBatch)));
         PromptLlmProperties llmProps = new PromptLlmProperties(
                 "http://127.0.0.1:11434", "m", "/v1/chat/completions", 3000, true,
-                "<|im_start|>", "", null, Map.of());
+                "<|im_start|>", "", null, Map.of(), null);
         return new PromptRunner(
                 cache,
                 llmProps,
                 llmClient,
                 new PromptAuditJsonParser(new com.fasterxml.jackson.databind.ObjectMapper()),
+                new PromptCategoryResolver(llmProps),
+                new SimpleMeterRegistry(),
                 mock(TenantAwareTaskExecutor.class),
                 mock(AsyncActionHandler.class),
                 new PromptJudgeBackendRegistry(List.of(neoHorse, startLux), judgeProps),

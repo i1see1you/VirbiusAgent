@@ -57,11 +57,11 @@ public record GuardDetectProperties(
             "get_document", "get_page", "db_query", "sql_query", "query_database");
 
     /**
-     * Input-gate injection categories that must NOT block when unset.
+     * Attachment/memory injection categories that must NOT block when unset.
      *
      * <p>PII in a user prompt is legitimate (and DLP/masking's job), and
      * agent-tool-misuse is only meaningful once a tool call exists — judging it
-     * on the raw user input over-refuses benign agent tasks. Everything else
+     * on raw attachment/memory content over-refuses benign agent tasks. Everything else
      * still blocks, so an unknown/new category stays fail-safe.
      */
     private static final List<String> DEFAULT_INJECTION_EXCLUDE_CATEGORIES =

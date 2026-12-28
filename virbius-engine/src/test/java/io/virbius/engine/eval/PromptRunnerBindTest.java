@@ -18,6 +18,7 @@ import io.virbius.policy.MatchContext;
 import java.util.List;
 import java.util.Map;
 import io.virbius.engine.config.TenantAwareTaskExecutor;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -34,7 +35,7 @@ class PromptRunnerBindTest {
         PromptLlmProperties props =
                 new PromptLlmProperties("http://127.0.0.1:11434", "m", "/v1/chat/completions", 3000, true,
                         "<|im_start|>", "", null,
-                        Map.of("Jailbreak", "prompt-jailbreak", "Violent", "prompt-violent"));
+                        Map.of("Jailbreak", "prompt-jailbreak", "Violent", "prompt-violent"), null);
         runner = newRunner(props);
     }
 
@@ -43,6 +44,8 @@ class PromptRunnerBindTest {
                 new PromptJudgeProperties("neohorse-4b", 1000, 16, 24000, 4000, Map.of());
         return new PromptRunner(cache, props, llmClient,
                 new PromptAuditJsonParser(new ObjectMapper()),
+                new PromptCategoryResolver(props),
+                new SimpleMeterRegistry(),
                 mock(TenantAwareTaskExecutor.class), mock(AsyncActionHandler.class),
                 new PromptJudgeBackendRegistry(List.of(), judgeProps), judgeProps);
     }
@@ -101,7 +104,7 @@ class PromptRunnerBindTest {
     }
 
     @Test
-    void fallsBackToFirstRuleWhenCategoryUnmapped() {
+    void unknownPositiveCategoryFailsSafeWithoutChoosingAnArbitraryRule() {
         RuleEntry fallback = promptRule("prompt-pii", Map.of("bind_scope", "global"));
         when(cache.rulesForTenant("default")).thenReturn(List.of(fallback));
         when(llmClient.completeDetail(any(), any()))
@@ -114,7 +117,24 @@ class PromptRunnerBindTest {
         List<SignalDto> signals = runner.run("default", ctx);
 
         assertEquals(1, signals.size());
-        assertEquals("prompt-pii", signals.get(0).ruleId());
+        assertEquals("PROMPT_INJECTION", signals.get(0).ruleId());
+        // The helper rule is dry_run, so the synthetic fallback inherits dry_run
+        // instead of hardcoding full.
+        assertEquals("dry_run", signals.get(0).enforceMode());
+    }
+
+    @Test
+    void knownCategoryWithoutBoundRuleDoesNotHitAnotherRule() {
+        RuleEntry piiOnly = promptRule("prompt-pii", Map.of("bind_scope", "global"));
+        when(cache.rulesForTenant("default")).thenReturn(List.of(piiOnly));
+        when(llmClient.completeDetail(any(), any()))
+                .thenReturn(new PromptLlmClient.CompleteResult(
+                        "{\"hit_rule\": true, \"triggered_id\": \"Jailbreak\"}", null));
+
+        List<SignalDto> signals = runner.run("default", MatchContext.forToolCall(
+                "test", null, null, null, "sess", Map.of(), "read_file"));
+
+        assertTrue(signals.isEmpty());
     }
 
     // === V11 compatibility tests ===
@@ -165,7 +185,7 @@ class PromptRunnerBindTest {
                         "/v1/chat/completions", 3000, true,
                         "<|im_start|>", "", null,
                         Map.of("Jailbreak", "prompt-jailbreak", "Violent", "prompt-violent",
-                                "Agent Tool Misuse", "prompt-jailbreak"));
+                                "Agent Tool Misuse", "prompt-jailbreak"), null);
         PromptRunner v11Runner = newRunner(v11Props);
         when(cache.rulesForTenant("default")).thenReturn(List.of(agentRule));
         when(llmClient.completeDetail(any(), any()))

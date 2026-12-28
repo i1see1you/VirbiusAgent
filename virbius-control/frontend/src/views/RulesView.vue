@@ -146,6 +146,16 @@
               </el-tooltip>
             </div>
           </div>
+          <div v-if="isPrompt" class="rules-field">
+            <span class="rules-field-label" id="rules-field-roles-label">{{ t('rules.label-roles') }}</span>
+            <el-select v-model="form.roles" multiple collapse-tags collapse-tags-tooltip
+              :disabled="isReadOnly" :placeholder="t('rules.placeholder-roles')"
+              :aria-labelledby="'rules-field-roles-label'" @change="rules.markDirty">
+              <el-option value="input" label="input" />
+              <el-option value="output" label="output" />
+              <el-option value="tool_call" label="tool_call" />
+            </el-select>
+          </div>
           <div v-if="showToolNames" class="rules-field">
             <span class="rules-field-label" id="rules-field-tools-label">{{ t('rules.label-tools') }}</span>
             <el-select popper-class="rules-select-popper" v-model="toolSelection"
@@ -406,7 +416,7 @@ const enableSimulate = ref(false);
 
 const form = reactive<any>({
   rule_id: '', runtime: 'groovy', reason: '', risk: 100, intent: 'deny',
-  is_async: false, bind_scope: 'global', bind_tools: '', bind_mcp_servers: '', bind_app_ids: '',
+  is_async: false, bind_scope: 'global', bind_tools: '', bind_mcp_servers: '', bind_app_ids: '', roles: [],
   editor_mode: 'simple', body: ''
 });
 const asyncCfg = reactive<any>({ type: 'kafka', topic: '', url: '', message: '' });
@@ -574,21 +584,22 @@ function bindLabel(scope: any): string {
   const s = scope || {};
   const bs = field(s, 'bind_scope', 'bindScope') || 'global';
   const kind = loc('rules.bind-' + bs, bs);
+  const roles = Array.isArray(s.roles) && s.roles.length ? ` [${s.roles.join(', ')}]` : '';
   const ref = field(s, 'bind_ref', 'bindRef') || {};
   if (bs === 'tool') {
     const toolsArr = field(ref, 'tool_names', 'toolNames');
     const idsArr = field(ref, 'app_ids', 'appIds');
     const tools = Array.isArray(toolsArr) ? toolsArr.join(', ') : '';
     const ids = Array.isArray(idsArr) ? idsArr.join(', ') : '';
-    if (tools || ids) return kind + (tools ? ': ' + tools : '') + (ids ? ' [' + ids + ']' : '');
-    return kind;
+    if (tools || ids) return kind + (tools ? ': ' + tools : '') + (ids ? ' [' + ids + ']' : '') + roles;
+    return kind + roles;
   }
   if (bs === 'service') {
     const idsArr = field(ref, 'app_ids', 'appIds');
     const ids = Array.isArray(idsArr) ? idsArr.join(', ') : '';
-    return ids ? kind + ': ' + ids : kind;
+    return (ids ? kind + ': ' + ids : kind) + roles;
   }
-  return kind;
+  return kind + roles;
 }
 function effectiveLayer(): string {
   if (rules.currentLayer === 'kernel') return form.runtime === 'falco' ? 'falco' : 'sandbox';
@@ -681,7 +692,7 @@ async function onRowClick(row: any) {
 }
 
 function resetEditor() {
-  Object.assign(form, { rule_id: '', runtime: layerRuntimes.value[0], reason: '', risk: 100, intent: 'deny', is_async: false, bind_scope: 'global', bind_tools: '', bind_mcp_servers: '', bind_app_ids: '', editor_mode: 'simple', body: '' });
+  Object.assign(form, { rule_id: '', runtime: layerRuntimes.value[0], reason: '', risk: 100, intent: 'deny', is_async: false, bind_scope: 'global', bind_tools: '', bind_mcp_servers: '', bind_app_ids: '', roles: [], editor_mode: 'simple', body: '' });
   Object.assign(asyncCfg, { type: 'kafka', topic: '', url: '', message: '' });
   Object.assign(edgeBody, { list_type: 'deny', keywordsText: '' });
   Object.assign(dlpBody, { entity_type: 'phone_cn', priority: 0, pattern: '', mask_template: '' });
@@ -717,6 +728,7 @@ function loadBindUiFromScope(scope: any) {
   if (isEdgeForm.value && bs === 'tool') bs = 'global';
   if (isFalco.value && bs === 'tool') bs = 'global';
   form.bind_scope = bs;
+  form.roles = Array.isArray(s.roles) ? [...s.roles] : [];
   const ref = s.bind_ref || {};
   form.bind_tools = Array.isArray(ref.tool_names) ? ref.tool_names.join(', ') : '';
   form.bind_mcp_servers = Array.isArray(ref.mcp_servers) ? ref.mcp_servers.join(', ') : '';
@@ -836,6 +848,7 @@ function buildScope(): any {
     if (ids.length) ref.app_ids = ids;
   }
   if (Object.keys(ref).length) scope.bind_ref = ref;
+  if (isPrompt.value && Array.isArray(form.roles) && form.roles.length) scope.roles = [...form.roles];
   return scope;
 }
 function readConditionPayload(): any {

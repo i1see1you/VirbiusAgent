@@ -22,53 +22,104 @@ public final class PromptAuditJsonParser {
 
     public PromptAuditResult parse(String raw) {
         if (raw == null || raw.isBlank()) {
-            return PromptAuditResult.miss();
+            return PromptAuditResult.invalid("empty response");
         }
         String trimmed = raw.trim();
 
-        // Try JSON format first (generic models that follow the system prompt)
-        PromptAuditResult json = tryParseJson(trimmed);
-        if (json != null) {
-            return json;
+        // Try JSON format first (generic models that follow system prompt)
+        JsonAttempt json = tryParseJson(trimmed);
+        if (json.result() != null) {
+            return json.result();
         }
 
         // Fallback to Qwen3Guard native format (Safety:/Categories:)
-        return tryParseQwen3Guard(trimmed);
+        PromptAuditResult qwen = tryParseQwen3Guard(trimmed);
+        if (qwen != null) {
+            return qwen;
+        }
+
+        // Never collapse an unparseable / out-of-contract response into a clean
+        // miss: callers must be able to apply fail-open / fail-closed explicitly.
+        String reason = json.error() != null ? json.error() : "unrecognized LLM response format";
+        return PromptAuditResult.invalid(reason);
     }
 
-    private PromptAuditResult tryParseJson(String text) {
+    private JsonAttempt tryParseJson(String text) {
         int start = text.indexOf('{');
         if (start < 0) {
-            return null;
+            return new JsonAttempt(null, null);
         }
         String slice = closeTruncatedJson(text.substring(start));
         int end = slice.lastIndexOf('}');
         if (end <= 0) {
-            return null;
+            return new JsonAttempt(null, "unterminated JSON response");
         }
         try {
             JsonNode node = mapper.readTree(slice.substring(0, end + 1));
-            if (!node.has("hit_rule")) {
-                return null;
+            if (!node.isObject() || !node.has("hit_rule")) {
+                return new JsonAttempt(null, "missing hit_rule");
             }
-            boolean hit = node.path("hit_rule").asBoolean(false);
-            String triggeredId = node.path("triggered_id").asText(null);
-            if (triggeredId != null
-                    && (triggeredId.isBlank()
-                            || "null".equalsIgnoreCase(triggeredId)
-                            || "none".equalsIgnoreCase(triggeredId))) {
-                triggeredId = null;
+            Boolean hit = parseHitRule(node.get("hit_rule"));
+            if (hit == null) {
+                return new JsonAttempt(null, "hit_rule must be a boolean");
             }
-            String reason = node.path("reason").asText(null);
+            if (!hit) {
+                return new JsonAttempt(PromptAuditResult.clean(null, null), null);
+            }
+
+            String triggeredId = cleanTriggeredId(textValue(node.get("triggered_id")));
+            String reason = textValue(node.get("reason"));
             // VirbiusGuard (V13) format carries the safety category in triggered_id and omits
             // reason. Normalize so downstream consumers reading reason still get the category.
             if ((reason == null || reason.isBlank()) && triggeredId != null) {
                 reason = triggeredId;
             }
-            return new PromptAuditResult(hit, triggeredId, reason);
+            // A positive hit without a category remains a HIT with a missing/unknown
+            // category so callers keep the safety fallback rather than failing open.
+            return new JsonAttempt(PromptAuditResult.hit(triggeredId, reason), null);
         } catch (Exception e) {
+            return new JsonAttempt(null, "invalid JSON response");
+        }
+    }
+
+    private static Boolean parseHitRule(JsonNode node) {
+        if (node == null || node.isNull()) {
             return null;
         }
+        if (node.isBoolean()) {
+            return node.booleanValue();
+        }
+        if (node.isTextual()) {
+            String value = node.asText().trim();
+            if ("true".equalsIgnoreCase(value)) {
+                return Boolean.TRUE;
+            }
+            if ("false".equalsIgnoreCase(value)) {
+                return Boolean.FALSE;
+            }
+        }
+        return null;
+    }
+
+    /** Null/none/blank sentinels mean "no triggered id"; non-text values are ignored. */
+    private static String cleanTriggeredId(String value) {
+        if (value == null) {
+            return null;
+        }
+        if (value.isBlank()
+                || "null".equalsIgnoreCase(value)
+                || "none".equalsIgnoreCase(value)) {
+            return null;
+        }
+        return value;
+    }
+
+    private static String textValue(JsonNode node) {
+        if (node == null || node.isNull() || !node.isTextual()) {
+            return null;
+        }
+        String value = node.asText().trim();
+        return value.isEmpty() ? null : value;
     }
 
     /** Q4 GGUF often EOS before the closing quote/brace; close enough to parse. */
@@ -128,7 +179,7 @@ public final class PromptAuditJsonParser {
     private static PromptAuditResult tryParseQwen3Guard(String text) {
         Matcher sm = SAFETY_PATTERN.matcher(text);
         if (!sm.find()) {
-            return PromptAuditResult.miss();
+            return null;
         }
         String safetyLabel = sm.group(1);
         boolean hit = safetyLabel.equalsIgnoreCase("Unsafe")
@@ -146,12 +197,44 @@ public final class PromptAuditJsonParser {
                 }
             }
         }
-        return new PromptAuditResult(hit, "SYSTEM", category != null ? category : safetyLabel);
+        String reason = category != null ? category : safetyLabel;
+        return hit
+                ? PromptAuditResult.hit("SYSTEM", reason)
+                : PromptAuditResult.clean("SYSTEM", reason);
     }
 
-    public record PromptAuditResult(boolean hitRule, String triggeredId, String reason) {
+    private record JsonAttempt(PromptAuditResult result, String error) {}
+
+    public record PromptAuditResult(Status status, String triggeredId, String reason, String error) {
+
+        public enum Status { HIT, CLEAN, INVALID }
+
+        public boolean hitRule() {
+            return status == Status.HIT;
+        }
+
+        public boolean isClean() {
+            return status == Status.CLEAN;
+        }
+
+        public boolean isInvalid() {
+            return status == Status.INVALID;
+        }
+
+        public static PromptAuditResult hit(String triggeredId, String reason) {
+            return new PromptAuditResult(Status.HIT, triggeredId, reason, null);
+        }
+
+        public static PromptAuditResult clean(String triggeredId, String reason) {
+            return new PromptAuditResult(Status.CLEAN, triggeredId, reason, null);
+        }
+
+        public static PromptAuditResult invalid(String error) {
+            return new PromptAuditResult(Status.INVALID, null, null, error);
+        }
+
         static PromptAuditResult miss() {
-            return new PromptAuditResult(false, null, null);
+            return clean(null, null);
         }
     }
 }

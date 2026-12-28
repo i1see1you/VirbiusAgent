@@ -14,7 +14,8 @@ public record PromptLlmProperties(
         String imStart,
         String imEnd,
         String systemPrompt,
-        Map<String, String> categoryRuleMapping) {
+        Map<String, String> categoryRuleMapping,
+        LongPrompt longPrompt) {
 
     public PromptLlmProperties {
         if (baseUrl == null || baseUrl.isBlank()) {
@@ -37,6 +38,17 @@ public record PromptLlmProperties(
         }
         if (categoryRuleMapping == null) {
             categoryRuleMapping = Collections.emptyMap();
+        }
+        if (longPrompt == null) {
+            longPrompt = new LongPrompt(2048);
+        }
+    }
+
+    public record LongPrompt(int windowChars) {
+        public LongPrompt {
+            if (windowChars <= 0) {
+                windowChars = 2048;
+            }
         }
     }
 }

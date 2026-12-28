@@ -1,7 +1,10 @@
 package io.virbius.engine.eval;
 
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import io.virbius.engine.config.GuardDetectProperties;
 import io.virbius.engine.eval.PromptAuditJsonParser.PromptAuditResult;
+import io.virbius.policy.prompt.PromptCategoryCatalog;
 import java.util.Locale;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -37,14 +40,17 @@ public class StiTaintDetector {
     private final GuardDetectProperties guardProps;
     private final PromptLlmClient llmClient;
     private final PromptAuditJsonParser auditParser;
+    private final MeterRegistry meterRegistry;
 
     public StiTaintDetector(
             GuardDetectProperties guardProps,
             PromptLlmClient llmClient,
-            PromptAuditJsonParser auditParser) {
+            PromptAuditJsonParser auditParser,
+            MeterRegistry meterRegistry) {
         this.guardProps = guardProps;
         this.llmClient = llmClient;
         this.auditParser = auditParser;
+        this.meterRegistry = meterRegistry;
         this.externalDataTools = guardProps.taintExternalTools().stream()
                 .map(StiTaintDetector::normalizeToolName)
                 .filter(s -> !s.isEmpty())
@@ -93,15 +99,30 @@ public class StiTaintDetector {
         PromptLlmClient.CompleteResult result =
                 llmClient.completeDetail(guardProps.taintSystemPrompt(), userContent);
 
-        if (result.content() == null || result.content().isBlank()) {
-            if (guardProps.failOpen()) {
-                log.warn("taint-detect LLM unavailable; fail-open for tool={}", toolName);
+        boolean hasError = result.error() != null && !result.error().isBlank();
+        boolean emptyContent = result.content() == null || result.content().isBlank();
+        if (hasError || emptyContent) {
+            String kind = hasError ? "llm_error" : "empty";
+            boolean failOpen = guardProps.failOpen();
+            meterFailure(kind, failOpen);
+            if (failOpen) {
+                log.warn("taint-detect LLM unavailable kind={}; fail-open for tool={}", kind, toolName);
                 return TaintResult.allowWithAudit("llm_unavailable_fail_open");
             }
             return TaintResult.block("llm_unavailable", "fail_closed:llm_unavailable");
         }
 
         PromptAuditResult audit = auditParser.parse(result.content());
+        if (audit.isInvalid()) {
+            boolean failOpen = guardProps.failOpen();
+            meterFailure("parse_error", failOpen);
+            log.warn("taint-detect LLM response invalid error={}; tool={} fail-open={}",
+                    audit.error(), toolName, failOpen);
+            if (failOpen) {
+                return TaintResult.allowWithAudit("llm_parse_error_fail_open");
+            }
+            return TaintResult.block("llm_unavailable", "fail_closed:llm_parse_error");
+        }
         if (!audit.hitRule()) {
             return TaintResult.allow();
         }
@@ -123,7 +144,17 @@ public class StiTaintDetector {
     /** A hit blocks only if its category is in {@code taint-block-categories}. */
     private boolean isBlockingCategory(PromptAuditResult audit) {
         var blocking = guardProps.taintBlockCategories();
-        return blocking.contains(audit.triggeredId()) || blocking.contains(audit.reason());
+        return PromptCategoryCatalog.matchesNormalized(blocking, audit.triggeredId())
+                || PromptCategoryCatalog.matchesNormalized(blocking, audit.reason());
+    }
+
+    private void meterFailure(String kind, boolean failOpen) {
+        Counter.builder("virbius.guard_detector.failures")
+                .tag("detector", "sti_taint")
+                .tag("kind", kind)
+                .tag("policy", failOpen ? "fail_open" : "fail_closed")
+                .register(meterRegistry)
+                .increment();
     }
 
     private boolean isExternalDataSource(String toolName) {

@@ -392,7 +392,7 @@ canary（小流量）→ full**，版本化、可回滚。**12 个典型规则�
 
 | 用途 | 内置/默认 | 可替换性与许可 |
 |---|---|---|
-| **Prompt L1 输入分类（guard）** | VirbiusGuard，默认 GGUF `i1see1you/virbiusguard:v2.0`；引擎按 OpenAI 兼容的 `/v1/chat/completions` 调用，默认指向本机 Ollama（`127.0.0.1:11434`） | 任意 Ollama / vLLM / OpenAI 兼容服务：改 `virbius.prompt-llm.base-url`、`model`、`api-path`。Helm 内置 Ollama 会自动下载 GGUF（V2.0 F16 约 1.5GB）或走 ModelScope；关闭内置 Ollama 时必须显式配 `base-url`。`system-prompt` 与 `category-rule-mapping` 也可覆盖 |
+| **Prompt L1 输入分类（guard）** | VirbiusGuard，默认 GGUF `i1see1you/virbiusguard:v2.0`；引擎按 OpenAI 兼容的 `/v1/chat/completions` 调用，默认指向本机 Ollama（`127.0.0.1:11434`） | 任意 Ollama / vLLM / OpenAI 兼容服务：改 `virbius.prompt-llm.base-url`、`model`、`api-path`。Helm 内置 Ollama 会自动下载 GGUF（V2.0 F16 约 1.5GB）或走 ModelScope；关闭内置 Ollama 时必须显式配 `base-url`。`system-prompt` 与 `category-rule-mapping` 也可覆盖；映射 value 必须指向 10 个内置 category rule_id 之一（非法映射会导致 Engine 启动失败），类别标签匹配忽略大小写与多余空白 |
 | **自定义判据规则（judge）** | `neohorse-4b`（Apache-2.0，默认；单次前向 8 问，T4 实测约 1.0s） | `startlux-4b`（**CC-BY-NC-4.0，仅非商用**，逐问前向）、`laya`（Apache-2.0，322M 多语种 mmBERT，内部 canary、默认关闭）。协议为 Jev `/v1/systemone`，按后端配 `base-url` / `model` / `auth-token`，细节见 [docs/judge-protocol-v1.md](docs/judge-protocol-v1.md) |
 | **业务自有模型** | 无内置 | Groovy L3 的 `mlPredict()` 调用你已部署的 BERT / XGBoost 等服务 |
 

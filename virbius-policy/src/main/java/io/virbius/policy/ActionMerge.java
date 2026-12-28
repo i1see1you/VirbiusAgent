@@ -92,10 +92,18 @@ public final class ActionMerge {
         List<RuleHit> top = hits.stream()
                 .filter(h -> IntentAction.priority(h.intentAction()) == maxPriority)
                 .toList();
-        int maxRiskScore = top.stream().mapToInt(RuleHit::riskScore).max().orElse(0);
-        RuleHit primary = pickPrimary(top);
+        // Action and attribution (primary/risk) both follow actually effective
+        // hits when at least one top-priority hit is enforced (full or in-bucket
+        // canary). Observation-only hits are used for attribution only when the
+        // verdict itself is review.
+        List<RuleHit> effectiveTop = top.stream()
+                .filter(h -> isEffectivelyEnforced(h, sessionId))
+                .toList();
+        boolean effective = !effectiveTop.isEmpty();
+        List<RuleHit> chosen = effective ? effectiveTop : top;
+        int maxRiskScore = chosen.stream().mapToInt(RuleHit::riskScore).max().orElse(0);
+        RuleHit primary = pickPrimary(chosen);
         String intent = IntentAction.normalize(primary.intentAction(), primary.riskScore());
-        boolean effective = effectiveEnforce(top, sessionId);
         String action =
                 switch (intent) {
                     case IntentAction.DENY -> effective ? "block" : "review";
@@ -106,34 +114,33 @@ public final class ActionMerge {
         return new MergeResult(action, maxRiskScore, primary, false);
     }
 
-    private static boolean effectiveEnforce(List<RuleHit> hits, String sessionId) {
-        if (hits.stream().anyMatch(h -> isFull(h.enforceMode()))) {
+    /** Single source of truth for whether a rule hit is enforced for a session. */
+    public static boolean isEffectivelyEnforced(
+            String enforceMode, Integer canaryPercent, String sessionId) {
+        String mode = normalizeMode(enforceMode);
+        if ("full".equals(mode)) {
             return true;
         }
-        return hits.stream().anyMatch(h -> isCanaryEffective(h, sessionId));
+        if ("canary".equals(mode)) {
+            int pct = canaryPercent != null ? canaryPercent : 0;
+            return inCanaryBucket(sessionId, pct);
+        }
+        return false;
     }
 
     private static boolean isEffectivelyEnforced(RuleHit hit, String sessionId) {
-        return isFull(hit.enforceMode()) || isCanaryEffective(hit, sessionId);
+        return isEffectivelyEnforced(hit.enforceMode(), hit.canaryPercent(), sessionId);
     }
 
-    private static boolean isFull(String mode) {
-        return "full".equalsIgnoreCase(normalizeMode(mode));
-    }
-
-    private static boolean isCanaryEffective(RuleHit hit, String sessionId) {
-        if (!"canary".equalsIgnoreCase(normalizeMode(hit.enforceMode()))) {
-            return false;
-        }
-        int pct = hit.canaryPercent() != null ? hit.canaryPercent() : 0;
-        return inCanaryBucket(sessionId, pct);
+    private static boolean effectiveEnforce(List<RuleHit> hits, String sessionId) {
+        return hits.stream().anyMatch(h -> isEffectivelyEnforced(h, sessionId));
     }
 
     private static String normalizeMode(String mode) {
         return mode == null ? "dry_run" : mode.trim().toLowerCase(Locale.ROOT);
     }
 
-    private static RuleHit pickPrimary(List<RuleHit> hits) {
+    public static RuleHit pickPrimary(List<RuleHit> hits) {
         return hits.stream()
                 .max(Comparator.comparingInt(RuleHit::riskScore)
                         .thenComparingInt(RuleHit::ruleRevision)

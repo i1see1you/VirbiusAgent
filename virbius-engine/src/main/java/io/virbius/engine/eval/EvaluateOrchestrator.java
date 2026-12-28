@@ -114,9 +114,9 @@ public class EvaluateOrchestrator {
         String sessionId = req.sessionId() != null ? req.sessionId() : "";
         Map<String, String> vars = new HashMap<>(req.vars() != null ? req.vars() : Map.of());
         vars.put("tool_name", toolName);
-        if (!role.isEmpty()) {
-            vars.put("role", role);
-        }
+        // A missing role has always meant tool_call at the API boundary. Keep
+        // that normalization in rule scope matching as well.
+        vars.put("role", role.isEmpty() ? "tool_call" : role);
         // Expose the session user so groovy rules can inspect it via ctx.var('user_id').
         // The caller may pass user_id either explicitly in vars or as the request user_id field.
         if (req.userId() != null && !req.userId().isBlank() && !vars.containsKey("user_id")) {
@@ -161,24 +161,9 @@ public class EvaluateOrchestrator {
             imageEvidence = fileGuard.imageEvidence();
         }
 
-        // --- P1.1: Prompt Injection Detection (before existing rules) ---
-        InjectionDetectionResult injectionResult = injectionDetector.detect(req.content());
-        if (injectionResult.hit()) {
-            log.info("prompt injection detected: tenant={} session={} pattern={} riskDelta={}",
-                    req.tenantId(), req.sessionId(),
-                    injectionResult.matchedPattern(), injectionResult.riskDelta());
-            signals.add(new SignalDto(
-                    "PROMPT_INJECTION",
-                    1,
-                    "cloud",
-                    "cloud",
-                    injectionResult.riskDelta(),
-                    "PROMPT_INJECTION",
-                    "deny",
-                    "full",
-                    null,
-                    null));
-        }
+        // Main content classification is rule-driven through PromptRunner.
+        // PromptInjectionDetector remains dedicated to attachment chunks and
+        // /v1/memory/check; no hidden second VirbiusGuard call runs here.
 
         // --- P1.4: Trust Violation Detection (boundary leakage / injection leakage) ---
         // Inspect Agent-generated content for leaked trust boundary tags or
@@ -315,18 +300,33 @@ public class EvaluateOrchestrator {
             }
         } else {
             try {
+                String riskTenant = req.tenantId() != null ? req.tenantId() : "default";
+                // PROMPT_INJECTION is now reserved for attachment hits and
+                // PromptRunner's unknown-category safety fallback. Ordinary
+                // category rules contribute only through signalChainDelta, so
+                // one content hit is not charged to two risk dimensions.
+                // Only effectively enforced hits (full or in-bucket canary) feed
+                // the risk score for every role; dry_run / out-of-bucket canary
+                // hits must not inflate production risk.
                 int injectionHits = (int) signals.stream()
                         .filter(s -> "PROMPT_INJECTION".equals(s.ruleId()))
+                        .filter(s -> s.score() > 0)
+                        .filter(s -> policyMerger.isEffectivelyEnforced(riskTenant, s, sessionId))
                         .count();
+                int injectionRiskDelta = signals.stream()
+                        .filter(s -> "PROMPT_INJECTION".equals(s.ruleId()))
+                        .filter(s -> s.score() > 0)
+                        .filter(s -> policyMerger.isEffectivelyEnforced(riskTenant, s, sessionId))
+                        .mapToInt(s -> (int) Math.round(s.score()))
+                        .max()
+                        .orElse(15);
                 // P2: weight chainDelta by intent_action so that challenge/review
                 // don't inflate risk as aggressively as block.
-                // Input review counts enforced signals only (dry_run hits don't
-                // increment the session score).
                 int signalChainDelta = exempted ? 0 : signals.stream()
                         .filter(s -> s.ruleId() != null
                                 && !"PROMPT_INJECTION".equals(s.ruleId())
                                 && s.score() > 0)
-                        .filter(s -> !reviewInput || isEnforced(s))
+                        .filter(s -> policyMerger.isEffectivelyEnforced(riskTenant, s, sessionId))
                         .mapToInt(s -> {
                             double weight = switch (s.intentAction() == null ? "allow" : s.intentAction().toLowerCase()) {
                                 case "deny", "block" -> blockWeight;
@@ -342,17 +342,17 @@ public class EvaluateOrchestrator {
                 int chainDelta = exempted ? 0 : signalChainDelta + scriptResult.chainAnomalyDelta();
                 boolean increment = true;
                 if (reviewInput) {
-                    boolean enforcedHit = injectionResult.hit() || signalChainDelta > 0
+                    boolean enforcedHit = injectionHits > 0 || signalChainDelta > 0
                             || scriptResult.chainAnomalyDelta() > 0;
                     increment = enforcedHit && reviewRiskGuard.tryAcquire(req.traceId());
                 }
                 if (increment) {
                     RiskUpdateInput riskInput = new RiskUpdateInput(
                             sessionId,
-                            req.tenantId() != null ? req.tenantId() : "default",
+                            riskTenant,
                             req.riskQuota() > 0 ? req.riskQuota() : 100, // from License JWT, fallback 100
                             injectionHits,
-                            injectionResult.hit() ? injectionResult.riskDelta() : 15,
+                            injectionRiskDelta,
                             chainDelta,
                             0); // falco alerts are async, consumed from pending counter
                     sessionRiskScore = sessionRiskManager.updateRiskScore(riskInput);
@@ -391,12 +391,6 @@ public class EvaluateOrchestrator {
                 decision.enforceMode(),
                 challengeId,
                 argsHash);
-    }
-
-    /** A signal counts as enforced when its rule runs in full or canary mode. */
-    private static boolean isEnforced(SignalDto s) {
-        String em = s.enforceMode() == null ? "" : s.enforceMode().trim().toLowerCase(java.util.Locale.ROOT);
-        return "full".equals(em) || "canary".equals(em);
     }
 
     /**

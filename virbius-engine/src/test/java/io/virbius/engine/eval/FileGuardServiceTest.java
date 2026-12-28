@@ -31,7 +31,7 @@ class FileGuardServiceTest {
     /** Fake injection detector: hits iff the chunk contains the magic phrase. */
     private static final class FakeDetector extends PromptInjectionDetector {
         FakeDetector() {
-            super(null, null, null);
+            super(null, null, null, null);
         }
 
         @Override

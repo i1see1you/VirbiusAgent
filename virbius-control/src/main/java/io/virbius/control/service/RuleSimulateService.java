@@ -96,8 +96,7 @@ public class RuleSimulateService {
                 null,
                 null);
 
-        boolean bindMatched = BindScope.matches(
-                BindScope.scopeFromRuleScope(scope), BindScope.bindRefFromScope(scope), matchCtx);
+        boolean bindMatched = BindScope.matchesScope(scope, matchCtx);
         steps.add(step("bind", bindMatched, Map.of(
                 "matched", bindMatched,
                 "bind_scope", BindScope.scopeFromRuleScope(scope))));

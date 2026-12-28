@@ -7,7 +7,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-/** Rule binding: global / service / tool. See docs/DESIGN.md §11.4 */
+/** Rule binding: global / service / tool, plus an orthogonal evaluate-role filter. */
 public final class BindScope {
 
     public static final String GLOBAL = "global";
@@ -49,12 +49,39 @@ public final class BindScope {
         if (body == null) {
             return true;
         }
+        if (!matchesRoles(body.get("roles"), ctx)) {
+            return false;
+        }
         String scope = text(body, "bind_scope");
         if (scope == null || scope.isBlank()) {
             scope = GLOBAL;
         }
         JsonNode ref = body.get("bind_ref");
         return matches(scope, ref, ctx);
+    }
+
+    /** Match the complete scope object, including the optional roles filter. */
+    public static boolean matchesScope(Map<String, Object> scope, MatchContext ctx) {
+        if (scope == null || scope.isEmpty()) {
+            return true;
+        }
+        return matches(JsonMapperHelper.toJsonNode(scope), ctx);
+    }
+
+    private static boolean matchesRoles(JsonNode rolesNode, MatchContext ctx) {
+        if (rolesNode == null || rolesNode.isNull()) {
+            return true;
+        }
+        List<String> roles = stringList(rolesNode);
+        if (roles.isEmpty()) {
+            return false;
+        }
+        String role = ctx != null && ctx.vars() != null ? ctx.vars().get("role") : null;
+        if (role == null || role.isBlank()) {
+            role = "tool_call";
+        }
+        String normalized = role.trim().toLowerCase(Locale.ROOT);
+        return roles.stream().anyMatch(r -> normalized.equals(r.trim().toLowerCase(Locale.ROOT)));
     }
 
     public static boolean matches(String bindScope, Map<String, Object> bindRef, MatchContext ctx) {

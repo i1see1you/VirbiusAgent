@@ -1,6 +1,8 @@
 package io.virbius.engine.eval;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import io.virbius.engine.cache.RuleCache;
 import io.virbius.engine.cache.RuleEntry;
 import io.virbius.engine.config.PromptJudgeProperties;
@@ -10,6 +12,8 @@ import io.virbius.engine.eval.PromptAuditJsonParser.PromptAuditResult;
 import io.virbius.engine.eval.judge.PromptJudgeBackend;
 import io.virbius.engine.eval.judge.PromptJudgeBackendRegistry;
 import io.virbius.engine.eval.judge.PromptJudgeSupport;
+import io.virbius.policy.ActionMerge;
+import io.virbius.policy.IntentAction;
 import io.virbius.policy.MatchContext;
 import io.virbius.policy.prompt.PromptRuleKind;
 import io.virbius.policy.prompt.PromptRuleParser;
@@ -18,8 +22,10 @@ import io.virbius.policy.prompt.PromptRuleValidationException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -32,10 +38,30 @@ public class PromptRunner {
 
     private record JudgeRuleContext(PromptRuleSpec spec, String parseError) {}
 
+    private enum AuditFailure { NONE, LLM_ERROR, EMPTY_RESPONSE, PARSE_ERROR }
+
+    /** One VirbiusGuard classification shared by sync and async category rules. */
+    private record CategoryAudit(
+            String raw,
+            PromptAuditResult audit,
+            String error,
+            AuditFailure failure) {}
+
+    private record CategoryWindow(String kind, int start, int end, String content) {}
+
+    private record WindowAudit(CategoryWindow window, CategoryAudit audit) {}
+
+    /** One bounded head/tail/middle scan shared by sync and async category rules. */
+    private record CategoryScan(List<WindowAudit> windows) {}
+
+    private record RolloutTemplate(String enforceMode, Integer canaryPercent) {}
+
     private final RuleCache cache;
     private final PromptLlmProperties llmProps;
     private final PromptLlmClient llmClient;
     private final PromptAuditJsonParser auditParser;
+    private final PromptCategoryResolver categoryResolver;
+    private final MeterRegistry meterRegistry;
     private final TenantAwareTaskExecutor tenantTaskExecutor;
     private final AsyncActionHandler asyncActionHandler;
     private final PromptJudgeBackendRegistry judgeRegistry;
@@ -46,6 +72,8 @@ public class PromptRunner {
             PromptLlmProperties llmProps,
             PromptLlmClient llmClient,
             PromptAuditJsonParser auditParser,
+            PromptCategoryResolver categoryResolver,
+            MeterRegistry meterRegistry,
             TenantAwareTaskExecutor tenantTaskExecutor,
             AsyncActionHandler asyncActionHandler,
             PromptJudgeBackendRegistry judgeRegistry,
@@ -54,6 +82,8 @@ public class PromptRunner {
         this.llmProps = llmProps;
         this.llmClient = llmClient;
         this.auditParser = auditParser;
+        this.categoryResolver = categoryResolver;
+        this.meterRegistry = meterRegistry;
         this.tenantTaskExecutor = tenantTaskExecutor;
         this.asyncActionHandler = asyncActionHandler;
         this.judgeRegistry = judgeRegistry;
@@ -87,17 +117,24 @@ public class PromptRunner {
         Map<RuleEntry, JudgeRuleContext> asyncJudge = new LinkedHashMap<>();
         judgeRules.forEach((rule, judge) -> (rule.isAsync() ? asyncJudge : syncJudge).put(rule, judge));
 
-        if (!asyncCategory.isEmpty() || !asyncJudge.isEmpty()) {
-            tenantTaskExecutor.submit(
-                    tenantId, () -> runPromptAsync(tenantId, matchCtx, asyncCategory, asyncJudge));
-        }
-
         List<SignalDto> signals = new ArrayList<>();
+        CategoryScan sharedScan = null;
         if (!syncCategory.isEmpty()) {
-            signals.addAll(runMatrixLlm(matchCtx.content(), syncCategory));
+            sharedScan = requestCategoryScan(matchCtx.content());
+            SignalDto signal = categorySignal(sharedScan, syncCategory, true, matchCtx.sessionId());
+            if (signal != null) {
+                signals.add(signal);
+            }
         }
         if (!syncJudge.isEmpty()) {
             signals.addAll(runJudge(tenantId, matchCtx.content(), syncJudge, false));
+        }
+
+        if (!asyncCategory.isEmpty() || !asyncJudge.isEmpty()) {
+            CategoryScan asyncScan = sharedScan;
+            tenantTaskExecutor.submit(
+                    tenantId,
+                    () -> runPromptAsync(tenantId, matchCtx, asyncCategory, asyncJudge, asyncScan));
         }
         return signals;
     }
@@ -106,11 +143,18 @@ public class PromptRunner {
             String tenantId,
             MatchContext matchCtx,
             List<RuleEntry> categoryRules,
-            Map<RuleEntry, JudgeRuleContext> judgeRules) {
+            Map<RuleEntry, JudgeRuleContext> judgeRules,
+            CategoryScan sharedScan) {
         try {
             List<SignalDto> signals = new ArrayList<>();
             if (!categoryRules.isEmpty()) {
-                signals.addAll(runMatrixLlm(matchCtx.content(), categoryRules));
+                CategoryScan scan = sharedScan != null
+                        ? sharedScan
+                        : requestCategoryScan(matchCtx.content());
+                SignalDto signal = categorySignal(scan, categoryRules, false, matchCtx.sessionId());
+                if (signal != null) {
+                    signals.add(signal);
+                }
             }
             if (!judgeRules.isEmpty()) {
                 signals.addAll(runJudge(tenantId, matchCtx.content(), judgeRules, true));
@@ -136,27 +180,307 @@ public class PromptRunner {
         }
     }
 
-    private List<SignalDto> runMatrixLlm(String content, List<RuleEntry> promptRules) {
+    private CategoryScan requestCategoryScan(String content) {
+        List<WindowAudit> audits = new ArrayList<>();
+        for (CategoryWindow window : categoryWindows(content)) {
+            log.debug("prompt category window kind={} start={} end={} contentLength={}",
+                    window.kind(), window.start(), window.end(), content.length());
+            audits.add(new WindowAudit(window, requestCategoryAudit(window.content())));
+        }
+        return new CategoryScan(List.copyOf(audits));
+    }
+
+    private List<CategoryWindow> categoryWindows(String content) {
+        int windowChars = llmProps.longPrompt().windowChars();
+        int length = content.length();
+        if (length <= windowChars) {
+            return List.of(new CategoryWindow("whole", 0, length, content));
+        }
+        List<CategoryWindow> windows = new ArrayList<>(3);
+        // ponytail: three-window MVP leaves coverage gaps; use a full scan if they are unacceptable.
+        addWindow(windows, new CategoryWindow("head", 0, windowChars, content.substring(0, windowChars)));
+        addWindow(windows, new CategoryWindow(
+                "tail", length - windowChars, length, content.substring(length - windowChars)));
+        int middleStart = (length - windowChars) / 2;
+        int middleEnd = middleStart + windowChars;
+        addWindow(windows, new CategoryWindow(
+                "middle", middleStart, middleEnd, content.substring(middleStart, middleEnd)));
+        return windows;
+    }
+
+    private static void addWindow(List<CategoryWindow> windows, CategoryWindow candidate) {
+        for (CategoryWindow window : windows) {
+            if (window.start() == candidate.start() && window.end() == candidate.end()) {
+                return;
+            }
+        }
+        windows.add(candidate);
+    }
+
+    private CategoryAudit requestCategoryAudit(String content) {
+        long startNanos = System.nanoTime();
         PromptLlmClient.CompleteResult result =
                 llmClient.completeDetail(llmProps.systemPrompt(), content);
-        String assistant = result.content();
-        if (result.error() != null && !result.error().isBlank()) {
-            log.warn("prompt-llm error: {}", result.error());
+        String raw = result.content();
+        String error = result.error();
+        if (error != null && !error.isBlank()) {
+            recordLlmMetric("llm_error", startNanos);
+            log.warn("prompt-llm error: {}", error);
+            return new CategoryAudit(raw, null, error, AuditFailure.LLM_ERROR);
         }
-        if (assistant == null || assistant.isBlank()) {
-            if (llmProps.failOpen()) {
-                log.warn("prompt-llm empty response; fail-open");
-                return List.of();
+        if (raw == null || raw.isBlank()) {
+            recordLlmMetric("llm_error", startNanos);
+            PromptAuditResult invalid = PromptAuditResult.invalid("empty response");
+            return new CategoryAudit(raw, invalid, invalid.error(), AuditFailure.EMPTY_RESPONSE);
+        }
+        PromptAuditResult audit = auditParser.parse(raw);
+        if (audit.isInvalid()) {
+            recordLlmMetric("parse_error", startNanos);
+            String detail = audit.error() != null ? audit.error() : "invalid LLM response";
+            log.warn("prompt-llm response parse failed: {}", detail);
+            return new CategoryAudit(raw, audit, detail, AuditFailure.PARSE_ERROR);
+        }
+        recordLlmMetric(audit.hitRule() ? "hit" : "clean", startNanos);
+        return new CategoryAudit(raw, audit, null, AuditFailure.NONE);
+    }
+
+    private void recordLlmMetric(String outcome, long startNanos) {
+        meterRegistry.counter("virbius.prompt_category", "outcome", outcome).increment();
+        long nanos = Math.max(0L, System.nanoTime() - startNanos);
+        Timer.builder("virbius.prompt_category.duration")
+                .tag("outcome", outcome)
+                .register(meterRegistry)
+                .record(nanos, TimeUnit.NANOSECONDS);
+    }
+
+    private void recordLane(String lane, String decision) {
+        meterRegistry.counter("virbius.prompt_category.lane", "lane", lane, "decision", decision)
+                .increment();
+    }
+
+    /**
+     * Interpret an already-computed category audit. Known categories only fire
+     * their explicitly bound rule. An unknown positive category fails safe in
+     * the synchronous path; async-only evaluation cannot retroactively block.
+     */
+    private SignalDto categorySignal(
+            CategoryScan scan, List<RuleEntry> laneRules, boolean synchronous, String sessionId) {
+        Map<String, SignalDto> bound = new LinkedHashMap<>();
+        SignalDto unknown = null;
+        SignalDto unavailable = null;
+        boolean failed = false;
+        boolean knownUnbound = false;
+        boolean unknownPositive = false;
+
+        for (WindowAudit window : scan.windows()) {
+            CategoryAudit evaluation = window.audit();
+            SignalDto signal = categorySignal(evaluation, laneRules, synchronous);
+            if (evaluation.failure() != AuditFailure.NONE) {
+                failed = true;
+            } else if (evaluation.audit() != null && evaluation.audit().hitRule()) {
+                PromptCategoryResolver.ResolvedCategory match = categoryResolver.resolve(
+                        evaluation.audit().reason(), evaluation.audit().triggeredId());
+                if (match == null) {
+                    unknownPositive = true;
+                } else if (laneRules.stream().noneMatch(rule -> rule.ruleId().equals(match.ruleId()))) {
+                    knownUnbound = true;
+                }
             }
-            return fallbackOnLlmError(promptRules, "LLM unavailable");
-        }
-        PromptAuditResult audit = auditParser.parse(assistant);
-        if (!audit.hitRule()) {
-            return List.of();
+            if (signal == null) {
+                continue;
+            }
+            if ("PROMPT_INJECTION".equals(signal.ruleId())) {
+                unknown = signal;
+            } else if ("PROMPT_LLM_UNAVAILABLE".equals(signal.ruleId())) {
+                unavailable = signal;
+            } else {
+                bound.putIfAbsent(signal.ruleId(), signal);
+            }
         }
 
-        SignalDto signal = buildSignal(audit.reason(), promptRules, assistant);
-        return signal != null ? List.of(signal) : List.of();
+        SignalDto selected;
+        if (!bound.isEmpty()) {
+            selected = selectBoundSignal(bound, synchronous, sessionId);
+        } else if (unknown != null) {
+            selected = unknown;
+        } else {
+            selected = unavailable;
+        }
+        recordLaneDecision(synchronous, selected, failed, knownUnbound, unknownPositive);
+        return selected;
+    }
+
+    private static SignalDto selectBoundSignal(
+            Map<String, SignalDto> bound, boolean synchronous, String sessionId) {
+        List<ActionMerge.RuleHit> hits = bound.values().stream()
+                .map(PromptRunner::toRuleHit)
+                .toList();
+        if (!synchronous) {
+            ActionMerge.RuleHit primary = ActionMerge.pickPrimary(hits);
+            return primary != null ? bound.get(primary.ruleId()) : null;
+        }
+
+        ActionMerge.MergeResult merged = ActionMerge.merge(hits, sessionId);
+        if (merged.primary() == null) {
+            return null;
+        }
+        if (merged.suppressed()) {
+            List<ActionMerge.RuleHit> effectiveAllow = hits.stream()
+                    .filter(hit -> IntentAction.isAllowIntent(hit.intentAction()))
+                    .filter(hit -> ActionMerge.isEffectivelyEnforced(
+                            hit.enforceMode(), hit.canaryPercent(), sessionId))
+                    .toList();
+            ActionMerge.RuleHit allow = ActionMerge.pickPrimary(effectiveAllow);
+            return allow != null ? bound.get(allow.ruleId()) : null;
+        }
+        return bound.get(merged.primary().ruleId());
+    }
+
+    private static ActionMerge.RuleHit toRuleHit(SignalDto signal) {
+        String enforce = signal.enforceMode() != null && !signal.enforceMode().isBlank()
+                ? signal.enforceMode()
+                : "dry_run";
+        return new ActionMerge.RuleHit(
+                signal.ruleId(),
+                signal.ruleRevision(),
+                signal.reasonCode(),
+                (int) signal.score(),
+                IntentAction.normalize(signal.intentAction(), (int) signal.score()),
+                enforce,
+                signal.canaryPercent());
+    }
+
+    private void recordLaneDecision(
+            boolean synchronous,
+            SignalDto selected,
+            boolean failed,
+            boolean knownUnbound,
+            boolean unknownPositive) {
+        String lane = synchronous ? "sync" : "async";
+        if (selected != null) {
+            if ("PROMPT_LLM_UNAVAILABLE".equals(selected.ruleId())) {
+                recordLane(lane, "fail_closed_signal");
+            } else if ("PROMPT_INJECTION".equals(selected.ruleId())) {
+                recordLane(lane, "unknown_fallback");
+            } else {
+                recordLane(lane, "rule_signal");
+            }
+        } else if (failed && llmProps.failOpen()) {
+            recordLane(lane, "fail_open_skip");
+        } else if (failed && !synchronous) {
+            recordLane(lane, "fail_closed_async_skip");
+        } else if (!synchronous && unknownPositive) {
+            recordLane(lane, "unknown_skipped");
+        } else if (knownUnbound) {
+            recordLane(lane, "known_unbound");
+        } else {
+            recordLane(lane, "clean_skipped");
+        }
+    }
+
+    private SignalDto categorySignal(
+            CategoryAudit evaluation, List<RuleEntry> laneRules, boolean synchronous) {
+        String lane = synchronous ? "sync" : "async";
+        if (evaluation.failure() != AuditFailure.NONE) {
+            log.warn("prompt-llm failure kind={} error={} lane={} failOpen={}",
+                    evaluation.failure(), evaluation.error(), lane, llmProps.failOpen());
+            if (llmProps.failOpen()) {
+                return null;
+            }
+            if (!synchronous) {
+                log.warn("prompt-llm fail-closed requested for async-only rules; no synchronous verdict available");
+                return null;
+            }
+            log.warn("prompt-llm fail-closed: {}", evaluation.failure());
+            return syntheticSignal("PROMPT_LLM_UNAVAILABLE", "PROMPT_LLM_UNAVAILABLE", 100, laneRules);
+        }
+        if (!evaluation.audit().hitRule()) {
+            return null;
+        }
+
+        PromptCategoryResolver.ResolvedCategory match = categoryResolver.resolve(
+                evaluation.audit().reason(), evaluation.audit().triggeredId());
+        if (match != null) {
+            for (RuleEntry rule : laneRules) {
+                if (rule.ruleId().equals(match.ruleId())) {
+                    return toSignal(rule);
+                }
+            }
+            // A known category whose rule is not bound for this role/scope is
+            // intentionally disabled. It must not fall through to another rule.
+            return null;
+        }
+
+        String category = displayCategory(evaluation.audit());
+        if (!synchronous) {
+            log.warn("unmapped category '{}' cannot apply a synchronous fallback from the async lane", category);
+            return null;
+        }
+        log.warn("prompt-llm hit with unmapped category '{}'; applying injection fallback", category);
+        return syntheticSignal("PROMPT_INJECTION", "PROMPT_INJECTION", 30, laneRules);
+    }
+
+    private static String displayCategory(PromptAuditResult audit) {
+        if (audit.reason() != null && !audit.reason().isBlank()) {
+            return audit.reason();
+        }
+        if (audit.triggeredId() != null && !audit.triggeredId().isBlank()) {
+            return audit.triggeredId();
+        }
+        return "<missing>";
+    }
+
+    /**
+     * Synthetic safety signals keep their fixed rule id / intent / risk, but
+     * inherit the rollout enforcement template from the bound sync category
+     * rules so dry_run observes (review) and canary follows bucket percentage.
+     */
+    private static SignalDto syntheticSignal(
+            String ruleId, String reasonCode, int riskScore, List<RuleEntry> laneRules) {
+        RolloutTemplate template = rolloutTemplate(laneRules);
+        return new SignalDto(
+                ruleId, 1, "cloud", "cloud", riskScore, reasonCode,
+                "deny", template.enforceMode(), template.canaryPercent(), null);
+    }
+
+    private static RolloutTemplate rolloutTemplate(List<RuleEntry> rules) {
+        if (rules == null || rules.isEmpty()) {
+            return new RolloutTemplate("dry_run", null);
+        }
+        boolean hasFull = false;
+        boolean hasCanary = false;
+        int maxCanaryPercent = 0;
+        for (RuleEntry rule : rules) {
+            String mode = normalizedMode(rule);
+            if ("full".equals(mode)) {
+                hasFull = true;
+            } else if ("canary".equals(mode)) {
+                hasCanary = true;
+                maxCanaryPercent = Math.max(maxCanaryPercent, rule.canaryPercent());
+            }
+        }
+        if (hasFull) {
+            return new RolloutTemplate("full", null);
+        }
+        if (hasCanary) {
+            return new RolloutTemplate("canary", maxCanaryPercent > 0 ? maxCanaryPercent : null);
+        }
+        return new RolloutTemplate("dry_run", null);
+    }
+
+    private static String normalizedMode(RuleEntry rule) {
+        String mode = rule.enforceMode();
+        if (mode == null || mode.isBlank()) {
+            mode = rule.rolloutStateOrDefault();
+        }
+        if (mode == null) {
+            return "dry_run";
+        }
+        mode = mode.trim().toLowerCase(Locale.ROOT);
+        return switch (mode) {
+            case "full", "canary", "dry_run" -> mode;
+            default -> "dry_run";
+        };
     }
 
     private List<SignalDto> runJudge(
@@ -243,7 +567,7 @@ public class PromptRunner {
         }
         log.info("prompt judge tenant={} rule={} backend={} probability={} threshold={}",
                 tenantId, rule.ruleId(), backendId, outcome.probability(), spec.threshold());
-        return outcome.signal() ? toSignal(rule, null) : null;
+        return outcome.signal() ? toSignal(rule) : null;
     }
 
     private List<SignalDto> judgeErrorSignals(
@@ -261,14 +585,14 @@ public class PromptRunner {
     private SignalDto invalidJudgeSignal(RuleEntry rule, String error) {
         log.warn("invalid prompt judge rule tenant={} rule={} error={}",
                 rule.tenantId(), rule.ruleId(), error);
-        return toSignal(rule, null);
+        return toSignal(rule);
     }
 
     private SignalDto judgeErrorSignal(RuleEntry rule, PromptRuleSpec spec, String error) {
         if (spec.onError() == PromptRuleSpec.ErrorPolicy.FAIL_CLOSED) {
             log.warn("prompt judge fail-closed tenant={} rule={} error={}",
                     rule.tenantId(), rule.ruleId(), error);
-            return toSignal(rule, null);
+            return toSignal(rule);
         }
         log.warn("prompt judge fail-open tenant={} rule={} error={}",
                 rule.tenantId(), rule.ruleId(), error);
@@ -303,28 +627,6 @@ public class PromptRunner {
         }
     }
 
-    private SignalDto buildSignal(String category, List<RuleEntry> promptRules, String raw) {
-        if (category != null && !category.isBlank()) {
-            Map<String, String> mapping = llmProps.categoryRuleMapping();
-            String ruleId = mapping.get(category);
-            if (ruleId != null) {
-                for (RuleEntry rule : promptRules) {
-                    if (rule.ruleId().equals(ruleId)) {
-                        return toSignal(rule, raw);
-                    }
-                }
-            }
-            log.warn("prompt-llm hit but category '{}' unmapped; using first rule", category);
-        }
-        return toSignal(promptRules.get(0), raw);
-    }
-
-    private List<SignalDto> fallbackOnLlmError(List<RuleEntry> promptRules, String reason) {
-        log.warn("prompt-llm fail-closed: {}", reason);
-        RuleEntry top = promptRules.get(0);
-        return List.of(toSignal(top, reason));
-    }
-
     private List<RuleEntry> promptRulesBound(String tenantId, MatchContext matchCtx) {
         List<RuleEntry> out = new ArrayList<>();
         for (RuleEntry rule : cache.rulesForTenant(tenantId)) {
@@ -335,10 +637,11 @@ public class PromptRunner {
                 out.add(rule);
             }
         }
+        out.sort(java.util.Comparator.comparing(RuleEntry::ruleId));
         return out;
     }
 
-    private static SignalDto toSignal(RuleEntry rule, String auditRaw) {
+    private static SignalDto toSignal(RuleEntry rule) {
         return new SignalDto(
                 rule.ruleId(),
                 rule.ruleRevision(),

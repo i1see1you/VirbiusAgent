@@ -19,7 +19,7 @@ virbius:
     base-url: ${VIRBIUS_PROMPT_LLM_BASE_URL}
     model: ${VIRBIUS_PROMPT_LLM_MODEL}
     timeout-ms: ${VIRBIUS_PROMPT_LLM_TIMEOUT_MS:30000}
-    fail-open: false
+    fail-open: ${VIRBIUS_PROMPT_LLM_FAIL_OPEN:false}
   audit:
     publish:
       backend: kafka

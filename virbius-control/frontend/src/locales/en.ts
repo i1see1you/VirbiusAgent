@@ -271,6 +271,8 @@ export default {
   'rules.label-mcp-servers': 'MCP servers',
   'rules.label-app-ids': 'App IDs',
   'rules.label-bind': 'Binding scope',
+  'rules.label-roles': 'Evaluate roles',
+  'rules.placeholder-roles': 'All roles (input / output / tool_call)',
   'rules.label-tools': 'Tool names',
   'rules.label-mcp': 'MCP servers',
   'rules.label-apps': 'Apps',

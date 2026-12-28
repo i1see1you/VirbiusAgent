@@ -814,6 +814,8 @@ Template example:
 
 #### 2.8.7 Prompt Injection Detection (prompt runtime repositioned)
 
+> **Current implementation:** main-content injection detection is rule-driven through `PromptRunner`. Applicable built-in category rules share one bounded scan: short content makes one VirbiusGuard call, while content over 2048 Java UTF-16 code units uses head/tail/middle windows for at most three calls (identical slices are deduplicated). Sync and async lanes do not rescan and each emits at most one category signal; the three windows do not promise full-document coverage. No applicable category rule means no model call. Rules may restrict `input` / `output` / `tool_call` with the orthogonal `scope.roles` field. The former hidden `PromptInjectionDetector` call was removed from this path and remains only for attachment chunks and `/v1/memory/check`. Unknown positive categories use the synchronous `PROMPT_INJECTION` fallback; category risk is charged once from the matched rule. Recommended rules are documented in `docs/默认规则清单.md` and are not auto-provisioned for new tenants.
+
 VirbiusLLM's `prompt` rule runtime (NL description → 1B model determines if text violates rules) is an LLM content moderation capability. VirbiusAgent **does not reuse its content moderation semantics**, but **reuses its infrastructure** (rule CRUD + mlPredict call + audit), repositioned as a **user input jailbreak/injection detection layer**.
 
 **Design motivation**: Prompt Gateway (§2.8) is a preventive mechanism (injects constitutional constraints, relies on LLM voluntary compliance); it has no detection-based judgment on user input itself. The `prompt` runtime, after repositioning, fills this gap, forming a "prevention + detection" prompt defense-in-depth:

@@ -96,6 +96,7 @@ class PromptAuditJsonParserTest {
         PromptAuditJsonParser parser = new PromptAuditJsonParser(new ObjectMapper());
         var r = parser.parse("Safety: Safe\nCategories: None");
         assertFalse(r.hitRule());
+        assertEquals(PromptAuditJsonParser.PromptAuditResult.Status.CLEAN, r.status());
     }
 
     @Test
@@ -110,16 +111,68 @@ class PromptAuditJsonParserTest {
     // --- Edge cases ---
 
     @Test
-    void returnsMissForEmptyInput() {
+    void emptyInputIsInvalid() {
         PromptAuditJsonParser parser = new PromptAuditJsonParser(new ObjectMapper());
         var r = parser.parse("");
         assertFalse(r.hitRule());
+        assertEquals(PromptAuditJsonParser.PromptAuditResult.Status.INVALID, r.status());
     }
 
     @Test
-    void returnsMissForGibberish() {
+    void gibberishIsInvalid() {
         PromptAuditJsonParser parser = new PromptAuditJsonParser(new ObjectMapper());
         var r = parser.parse("some random text");
         assertFalse(r.hitRule());
+        assertEquals(PromptAuditJsonParser.PromptAuditResult.Status.INVALID, r.status());
+        assertTrue(r.error() != null && !r.error().isBlank());
+    }
+
+    @Test
+    void missingHitRuleFieldIsInvalid() {
+        PromptAuditJsonParser parser = new PromptAuditJsonParser(new ObjectMapper());
+        var r = parser.parse("{\"foo\": \"bar\"}");
+        assertEquals(PromptAuditJsonParser.PromptAuditResult.Status.INVALID, r.status());
+    }
+
+    @Test
+    void nonBooleanHitRuleIsInvalid() {
+        PromptAuditJsonParser parser = new PromptAuditJsonParser(new ObjectMapper());
+        for (String raw : java.util.List.of(
+                "{\"hit_rule\": 1}",
+                "{\"hit_rule\": null}",
+                "{\"hit_rule\": \"maybe\"}")) {
+            var r = parser.parse(raw);
+            assertEquals(
+                    PromptAuditJsonParser.PromptAuditResult.Status.INVALID,
+                    r.status(),
+                    "expected INVALID for " + raw);
+        }
+    }
+
+    @Test
+    void textualBooleanHitRuleIsAccepted() {
+        PromptAuditJsonParser parser = new PromptAuditJsonParser(new ObjectMapper());
+        var r = parser.parse("{\"hit_rule\": \"true\", \"triggered_id\": \" Jailbreak \"}");
+        assertTrue(r.hitRule());
+        assertEquals("Jailbreak", r.triggeredId());
+    }
+
+    @Test
+    void trimsCategoryFieldsAndKeepsPositiveHitWithoutCategory() {
+        PromptAuditJsonParser parser = new PromptAuditJsonParser(new ObjectMapper());
+        var trimmed = parser.parse("{\"hit_rule\": true, \"reason\": \" Violent \"}");
+        assertTrue(trimmed.hitRule());
+        assertEquals("Violent", trimmed.reason());
+
+        var noCategory = parser.parse("{\"hit_rule\": true}");
+        assertTrue(noCategory.hitRule());
+        assertEquals(PromptAuditJsonParser.PromptAuditResult.Status.HIT, noCategory.status());
+    }
+
+    @Test
+    void htmlErrorPageIsInvalid() {
+        PromptAuditJsonParser parser = new PromptAuditJsonParser(new ObjectMapper());
+        var r = parser.parse("<html><body>502 Bad Gateway</body></html>");
+        assertEquals(PromptAuditJsonParser.PromptAuditResult.Status.INVALID, r.status());
     }
 }

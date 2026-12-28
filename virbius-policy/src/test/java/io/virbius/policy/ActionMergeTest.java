@@ -200,4 +200,47 @@ class ActionMergeTest {
         assertEquals("block", r.effectiveAction());
         assertEquals("deny_rule", r.primary().ruleId());
     }
+
+    @Test
+    void effectiveHitWinsAttributionAndRiskOverObservationHit() {
+        List<ActionMerge.RuleHit> hits = List.of(
+                hit("dry_high", 1, "DRY", 90, "deny", "dry_run", null),
+                hit("full_low", 1, "FULL", 80, "deny", "full", null));
+        ActionMerge.MergeResult r = ActionMerge.merge(hits, "sess-1");
+        assertEquals("block", r.effectiveAction());
+        assertEquals(80, r.maxRiskScore());
+        assertEquals("full_low", r.primary().ruleId());
+        assertEquals("full", r.primary().enforceMode());
+    }
+
+    @Test
+    void outOfBucketCanaryDoesNotWinAttributionOverFullHit() {
+        List<ActionMerge.RuleHit> hits = List.of(
+                hit("canary_high", 1, "CANARY", 90, "deny", "canary", 0),
+                hit("full_low", 1, "FULL", 80, "deny", "full", null));
+        ActionMerge.MergeResult r = ActionMerge.merge(hits, "sess-1");
+        assertEquals("block", r.effectiveAction());
+        assertEquals(80, r.maxRiskScore());
+        assertEquals("full_low", r.primary().ruleId());
+    }
+
+    @Test
+    void inBucketCanaryIsEffectiveAndCompetesByRisk() {
+        List<ActionMerge.RuleHit> hits = List.of(
+                hit("canary_high", 1, "CANARY", 90, "deny", "canary", 100),
+                hit("full_low", 1, "FULL", 80, "deny", "full", null));
+        ActionMerge.MergeResult r = ActionMerge.merge(hits, "sess-1");
+        assertEquals("block", r.effectiveAction());
+        assertEquals(90, r.maxRiskScore());
+        assertEquals("canary_high", r.primary().ruleId());
+        assertEquals("canary", r.primary().enforceMode());
+    }
+
+    @Test
+    void isEffectivelyEnforcedMatchesMergeSemantics() {
+        assertTrue(ActionMerge.isEffectivelyEnforced("full", null, "sess-1"));
+        assertTrue(ActionMerge.isEffectivelyEnforced("canary", 100, "sess-1"));
+        assertFalse(ActionMerge.isEffectivelyEnforced("canary", 0, "sess-1"));
+        assertFalse(ActionMerge.isEffectivelyEnforced("dry_run", null, "sess-1"));
+    }
 }

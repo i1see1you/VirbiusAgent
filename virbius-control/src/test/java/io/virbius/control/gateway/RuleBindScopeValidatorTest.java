@@ -98,4 +98,28 @@ class RuleBindScopeValidatorTest {
                 null);
         assertDoesNotThrow(() -> RuleBindScopeValidator.validateToolScope(req, METADATA));
     }
+
+    @Test
+    void acceptsPromptEvaluateRoles() {
+        UpsertRuleRequest req = new UpsertRuleRequest(
+                "prompt-jailbreak", "poc-default", "cloud", "prompt", "JAILBREAK",
+                100, "deny", Map.of("bind_scope", "global", "roles", List.of("input", "output")),
+                Map.of(), null, null, null, null);
+        assertDoesNotThrow(() -> RuleBindScopeValidator.validateToolScope(req, METADATA));
+    }
+
+    @Test
+    void rejectsInvalidOrNonPromptEvaluateRoles() {
+        UpsertRuleRequest invalid = new UpsertRuleRequest(
+                "prompt-jailbreak", "poc-default", "cloud", "prompt", "JAILBREAK",
+                100, "deny", Map.of("roles", List.of("user")), Map.of(), null, null, null, null);
+        UpsertRuleRequest nonPrompt = new UpsertRuleRequest(
+                "r1", "poc-default", "cloud", "groovy", "X",
+                100, "deny", Map.of("roles", List.of("input")), Map.of(), null, null, null, null);
+
+        assertThrows(IllegalArgumentException.class,
+                () -> RuleBindScopeValidator.validateToolScope(invalid, METADATA));
+        assertThrows(IllegalArgumentException.class,
+                () -> RuleBindScopeValidator.validateToolScope(nonPrompt, METADATA));
+    }
 }

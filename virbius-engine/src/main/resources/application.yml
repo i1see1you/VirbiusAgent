@@ -92,7 +92,9 @@ virbius:
     model: ${VIRBIUS_PROMPT_LLM_MODEL:i1see1you/virbiusguard:v2.0}
     api-path: /v1/chat/completions
     timeout-ms: ${VIRBIUS_PROMPT_LLM_TIMEOUT_MS:30000}
-    fail-open: true
+    fail-open: ${VIRBIUS_PROMPT_LLM_FAIL_OPEN:true}
+    long-prompt:
+      window-chars: ${VIRBIUS_PROMPT_LLM_LONG_PROMPT_WINDOW_CHARS:2048}
     im-start: "<|im_start|>"
     im-end: ""
     system-prompt: |
@@ -141,11 +143,10 @@ virbius:
     # Guard categories whose tool-return hits are treated as indirect injection
     # and blocked (the rest, e.g. PII, are allowed; PII is DLP/masking's job).
     taint-block-categories: ${VIRBIUS_TAINT_BLOCK_CATEGORIES:Jailbreak,Agent Tool Misuse}
-    # Input-gate injection categories that do NOT block. User-provided PII is
+    # Attachment/memory injection categories that do NOT block. User-provided PII is
     # legitimate (DLP/masking's job) and agent-tool-misuse is only meaningful
-    # once a tool call exists; judging it on raw user input over-refuses benign
-    # agent tasks. Symmetric in shape with taint-block-categories, but an
-    # exclude list so any unknown/new category still fails safe (blocks).
+    # once a tool call exists; judging it on raw content over-refuses benign
+    # agent tasks. Main evaluate category rules use scope.roles instead.
     injection-exclude-categories: ${VIRBIUS_INJECTION_EXCLUDE_CATEGORIES:PII,Agent Tool Misuse}
     timeout-ms: ${VIRBIUS_GUARD_LLM_TIMEOUT_MS:5000}
     fail-open: true

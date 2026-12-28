@@ -4,12 +4,15 @@ import io.virbius.control.domain.dto.request.UpsertRuleRequest;
 import io.virbius.policy.BindScope;
 import io.virbius.policy.EdgeManifestFilter;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /** Validates rule {@code bind_scope} against bundle metadata. */
 public final class RuleBindScopeValidator {
 
     private static final String DEFAULT_BUNDLE_VERSION = "0.1.0";
+    private static final Set<String> EVALUATE_ROLES = Set.of("input", "output", "tool_call");
 
     private RuleBindScopeValidator() {}
 
@@ -38,6 +41,7 @@ public final class RuleBindScopeValidator {
     }
 
     public static void validateToolScope(UpsertRuleRequest req, Map<String, Object> bundleMetadata) {
+        validateEvaluateRoles(req);
         validateToolScope(bundleMetadata, req.scope(), req.ruleId());
         if ("edge".equalsIgnoreCase(req.layer())) {
             validateEdgeBind(req, bundleMetadata);
@@ -91,5 +95,28 @@ public final class RuleBindScopeValidator {
 
     public static String defaultBundleVersion() {
         return DEFAULT_BUNDLE_VERSION;
+    }
+
+    /** Optional prompt-rule role filter; orthogonal to global/service/tool binding. */
+    private static void validateEvaluateRoles(UpsertRuleRequest req) {
+        Map<String, Object> scope = req.scope();
+        if (scope == null || scope.get("roles") == null) {
+            return;
+        }
+        if (!"prompt".equals(req.runtime())) {
+            throw new IllegalArgumentException("scope.roles is supported only for prompt rules (rule "
+                    + req.ruleId() + ")");
+        }
+        if (!(scope.get("roles") instanceof List<?> roles) || roles.isEmpty()) {
+            throw new IllegalArgumentException("scope.roles must be a non-empty array (rule "
+                    + req.ruleId() + ")");
+        }
+        for (Object raw : roles) {
+            String role = raw == null ? "" : String.valueOf(raw).trim().toLowerCase(Locale.ROOT);
+            if (!EVALUATE_ROLES.contains(role)) {
+                throw new IllegalArgumentException("scope.roles supports input, output, tool_call (rule "
+                        + req.ruleId() + ")");
+            }
+        }
     }
 }

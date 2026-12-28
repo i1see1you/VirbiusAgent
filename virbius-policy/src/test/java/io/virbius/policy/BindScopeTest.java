@@ -55,6 +55,41 @@ class BindScopeTest {
     }
 
     @Test
+    void rolesAreOrthogonalToToolBinding() {
+        java.util.Map<String, Object> scope = java.util.Map.of(
+                "bind_scope", "tool",
+                "bind_ref", java.util.Map.of("tool_names", java.util.List.of("read_file")),
+                "roles", java.util.List.of("input", "tool_call"));
+        MatchContext input = MatchContext.forToolCall(
+                "hi", null, null, null, null,
+                java.util.Map.of("role", "input"), "read_file");
+        MatchContext output = MatchContext.forToolCall(
+                "hi", null, null, null, null,
+                java.util.Map.of("role", "output"), "read_file");
+
+        assertTrue(BindScope.matchesScope(scope, input));
+        assertFalse(BindScope.matchesScope(scope, output));
+    }
+
+    @Test
+    void missingRoleDefaultsToToolCall() {
+        java.util.Map<String, Object> scope = java.util.Map.of(
+                "roles", java.util.List.of("tool_call"));
+        MatchContext legacy = MatchContext.forToolCall(
+                "hi", null, null, null, null, java.util.Map.of(), "read_file");
+        assertTrue(BindScope.matchesScope(scope, legacy));
+    }
+
+    @Test
+    void emptyRolesNeverMatch() {
+        MatchContext ctx = MatchContext.forToolCall(
+                "hi", null, null, null, null,
+                java.util.Map.of("role", "input"), "read_file");
+        assertFalse(BindScope.matchesScope(
+                java.util.Map.of("roles", java.util.List.of()), ctx));
+    }
+
+    @Test
     void patternCoversPrefixAndExact() {
         assertTrue(BindScope.patternCovers("/v1/chat/*", "/v1/chat/completions"));
         assertTrue(BindScope.patternCovers("/v1/chat/*", "/v1/chat/*"));

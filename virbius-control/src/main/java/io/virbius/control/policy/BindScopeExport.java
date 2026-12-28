@@ -26,6 +26,9 @@ public final class BindScopeExport {
         if (!ref.isEmpty()) {
             block.put("bind_ref", ref);
         }
+        if (scope != null && scope.get("roles") != null) {
+            block.put("roles", scope.get("roles"));
+        }
     }
 
     public static Map<String, Object> bindEntry(Map<String, Object> scope) {
@@ -34,6 +37,9 @@ public final class BindScopeExport {
         Map<String, Object> ref = bindRefMap(scope);
         if (!ref.isEmpty()) {
             e.put("bind_ref", ref);
+        }
+        if (scope != null && scope.get("roles") != null) {
+            e.put("roles", scope.get("roles"));
         }
         return e;
     }
