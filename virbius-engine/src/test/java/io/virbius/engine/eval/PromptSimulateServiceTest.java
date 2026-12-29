@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -286,6 +287,29 @@ class PromptSimulateServiceTest {
         assertFalse(resp.hit());
         assertTrue(resp.llmHitRule());
         assertNull(resp.error());
+    }
+
+    @Test
+    void longContentUsesSameFullCoverageWindowsAsProduction() {
+        PromptLlmProperties props = new PromptLlmProperties(
+                "http://127.0.0.1:11434", "m", "/v1/chat/completions", 3000, true,
+                "<|im_start|>", "", null, Map.of("Violent", "prompt-violent"),
+                new PromptLlmProperties.LongPrompt(8), 128);
+        PromptSimulateService longService = new PromptSimulateService(
+                props, llmClient, auditParser, new PromptCategoryResolver(props), judgeRegistry(List.of()));
+        when(llmClient.completeDetail(any(), any()))
+                .thenReturn(new PromptLlmClient.CompleteResult(
+                                "{\"hit_rule\": false, \"triggered_id\": \"none\"}", null))
+                .thenReturn(new PromptLlmClient.CompleteResult(
+                        "{\"hit_rule\": true, \"reason\": \"Violent\"}", null));
+
+        // 26 chars -> 4 tiled windows; the second window carries the hit.
+        PromptSimulateResponseDto resp = longService.simulate(new PromptSimulateRequestDto(
+                "prompt-violent", "body", "VIOLENT", "a".repeat(26)));
+
+        assertTrue(resp.hit());
+        assertTrue(resp.llmHitRule());
+        verify(llmClient, times(2)).completeDetail(any(), any());
     }
 
     private static String judgeBody(String onError, boolean ready) {

@@ -35,9 +35,14 @@ public record GuardDetectProperties(
      */
     private static final int DEFAULT_TAINT_MIN_CONTENT_LENGTH = 128;
 
-    /** Safety labels treated as indirect injection in tool returns when unset. */
+    /**
+     * Safety labels treated as indirect injection in tool returns when unset.
+     * Tool returns are data, not instructions; Agent Tool Misuse over-refuses
+     * structured metadata (e.g. list_tables exposing credential/api_key names),
+     * so only Jailbreak blocks by default (still overridable via config).
+     */
     private static final List<String> DEFAULT_TAINT_BLOCK_CATEGORIES =
-            List.of("Jailbreak", "Agent Tool Misuse");
+            List.of("Jailbreak");
 
     /**
      * Built-in read/retrieval tools whose returns are treated as external data and

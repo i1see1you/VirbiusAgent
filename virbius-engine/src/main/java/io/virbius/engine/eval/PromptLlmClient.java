@@ -45,6 +45,11 @@ public class PromptLlmClient {
         body.put("model", props.model());
         body.put("stream", false);
         body.put("temperature", 0);
+        if (props.maxTokens() > 0) {
+            // Classification responses are tiny JSON objects; without a cap a
+            // long input can make the model generate until the read timeout.
+            body.put("max_tokens", props.maxTokens());
+        }
         ArrayNode messages = body.putArray("messages");
         if (systemPrompt != null && !systemPrompt.isBlank()) {
             ObjectNode sys = messages.addObject();

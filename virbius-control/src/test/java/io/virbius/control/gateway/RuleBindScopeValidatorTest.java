@@ -122,4 +122,19 @@ class RuleBindScopeValidatorTest {
         assertThrows(IllegalArgumentException.class,
                 () -> RuleBindScopeValidator.validateToolScope(nonPrompt, METADATA));
     }
+
+    @Test
+    void rejectsEvaluateRolesOnFalcoRule() {
+        UpsertRuleRequest falco = new UpsertRuleRequest(
+                "falco_r1", "poc-default", "falco", "falco", "FALCO",
+                100, "deny",
+                Map.of(
+                        "bind_scope", "service",
+                        "bind_ref", Map.of("app_ids", List.of("app-a")),
+                        "roles", List.of("tool_call")),
+                Map.of(), null, null, null, null);
+
+        assertThrows(IllegalArgumentException.class,
+                () -> RuleBindScopeValidator.validateToolScope(falco, METADATA));
+    }
 }

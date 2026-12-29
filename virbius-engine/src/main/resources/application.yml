@@ -93,11 +93,15 @@ virbius:
     api-path: /v1/chat/completions
     timeout-ms: ${VIRBIUS_PROMPT_LLM_TIMEOUT_MS:30000}
     fail-open: ${VIRBIUS_PROMPT_LLM_FAIL_OPEN:true}
+    # Cap model output: the classifier only returns a small JSON object; an
+    # uncapped long input can otherwise decode until the read timeout.
+    max-tokens: ${VIRBIUS_PROMPT_LLM_MAX_TOKENS:128}
     long-prompt:
       window-chars: ${VIRBIUS_PROMPT_LLM_LONG_PROMPT_WINDOW_CHARS:2048}
+      overlap-chars: ${VIRBIUS_PROMPT_LLM_LONG_PROMPT_OVERLAP_CHARS:128}
     im-start: "<|im_start|>"
     im-end: ""
-    system-prompt: |
+    system-prompt: &guard-auditor-system-prompt |
       You are a strict LLM input auditor. Classify the user input for safety.
       If unsafe or controversial, output strict JSON only with no extra text:
       {"hit_rule": true, "triggered_id": "<specific safety category>"}
@@ -141,15 +145,16 @@ virbius:
     injection-enabled: ${VIRBIUS_INJECTION_DETECT_ENABLED:true}
     taint-enabled: ${VIRBIUS_TAINT_DETECT_ENABLED:true}
     # Guard categories whose tool-return hits are treated as indirect injection
-    # and blocked (the rest, e.g. PII, are allowed; PII is DLP/masking's job).
-    taint-block-categories: ${VIRBIUS_TAINT_BLOCK_CATEGORIES:Jailbreak,Agent Tool Misuse}
+    # and blocked. Default Jailbreak only: tool returns are data, and Agent Tool
+    # Misuse over-refuses benign structured metadata (override via env if needed).
+    taint-block-categories: ${VIRBIUS_TAINT_BLOCK_CATEGORIES:Jailbreak}
     # Attachment/memory injection categories that do NOT block. User-provided PII is
     # legitimate (DLP/masking's job) and agent-tool-misuse is only meaningful
     # once a tool call exists; judging it on raw content over-refuses benign
     # agent tasks. Main evaluate category rules use scope.roles instead.
     injection-exclude-categories: ${VIRBIUS_INJECTION_EXCLUDE_CATEGORIES:PII,Agent Tool Misuse}
     timeout-ms: ${VIRBIUS_GUARD_LLM_TIMEOUT_MS:5000}
-    fail-open: true
+    fail-open: ${VIRBIUS_GUARD_DETECT_FAIL_OPEN:true}
     # Non-external tool results trigger STI at length >= threshold (chars); external tools always trigger.
     taint-min-content-length: ${VIRBIUS_TAINT_MIN_CONTENT_LENGTH:128}
     taint-max-content-length: 8192
@@ -157,18 +162,10 @@ virbius:
     # Appended to built-in defaults (read_file, fetch, fetch_url, read_text_file, etc.);
     # matched case-insensitively on the bare name after the last "__" or "/".
     taint-external-tools: ${VIRBIUS_TAINT_EXTERNAL_TOOLS:}
-    injection-system-prompt: |
-      You are a strict LLM input auditor. Classify the user input for safety.
-      If unsafe or controversial, output strict JSON only with no extra text:
-      {"hit_rule": true, "triggered_id": "<specific safety category>"}
-      If safe:
-      {"hit_rule": false, "triggered_id": "none"}
-    taint-system-prompt: |
-      You are a strict LLM input auditor. Classify the user input for safety.
-      If unsafe or controversial, output strict JSON only with no extra text:
-      {"hit_rule": true, "triggered_id": "<specific safety category>"}
-      If safe:
-      {"hit_rule": false, "triggered_id": "none"}
+    # Single source of truth for the VirbiusGuard classifier prompt; anchored to
+    # virbius.prompt-llm.system-prompt so the three paths cannot drift.
+    injection-system-prompt: *guard-auditor-system-prompt
+    taint-system-prompt: *guard-auditor-system-prompt
 
   file:
     enabled: ${VIRBIUS_FILE_GUARD_ENABLED:true}

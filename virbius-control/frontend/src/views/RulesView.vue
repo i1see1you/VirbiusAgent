@@ -148,7 +148,8 @@
           </div>
           <div v-if="isPrompt" class="rules-field">
             <span class="rules-field-label" id="rules-field-roles-label">{{ t('rules.label-roles') }}</span>
-            <el-select v-model="form.roles" multiple collapse-tags collapse-tags-tooltip
+            <el-select popper-class="rules-select-popper" v-model="form.roles" multiple clearable
+              collapse-tags collapse-tags-tooltip
               :disabled="isReadOnly" :placeholder="t('rules.placeholder-roles')"
               :aria-labelledby="'rules-field-roles-label'" @change="rules.markDirty">
               <el-option value="input" label="input" />

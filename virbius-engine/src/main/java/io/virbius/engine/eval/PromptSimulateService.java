@@ -57,38 +57,59 @@ public class PromptSimulateService {
     }
 
     private PromptSimulateResponseDto simulateCategory(String ruleId, String body, String content) {
-        PromptLlmClient.CompleteResult llm =
-                llmClient.completeDetail(llmProps.systemPrompt(), content);
-        if (llm.error() != null && !llm.error().isBlank()) {
-            return new PromptSimulateResponseDto(
-                    false, false, null, null, llm.content(), llm.error(),
-                    "category", null, null, null, null, null, false, null);
-        }
-        String assistant = llm.content();
-        if (assistant == null || assistant.isBlank()) {
-            return new PromptSimulateResponseDto(
-                    false, false, null, null, assistant,
-                    "LLM empty response (model=" + llmProps.model() + ")",
-                    "category", null, null, null, null, null, false, null);
-        }
+        PromptAuditResult fallbackAudit = null;
+        String fallbackAssistant = null;
+        for (PromptCategoryWindows.Window window :
+                PromptCategoryWindows.plan(content, llmProps.longPrompt())) {
+            PromptLlmClient.CompleteResult llm =
+                    llmClient.completeDetail(llmProps.systemPrompt(), window.content());
+            if (llm.error() != null && !llm.error().isBlank()) {
+                return new PromptSimulateResponseDto(
+                        false, false, null, null, llm.content(), llm.error(),
+                        "category", null, null, null, null, null, false, null);
+            }
+            String assistant = llm.content();
+            if (assistant == null || assistant.isBlank()) {
+                return new PromptSimulateResponseDto(
+                        false, false, null, null, assistant,
+                        "LLM empty response (model=" + llmProps.model() + ")",
+                        "category", null, null, null, null, null, false, null);
+            }
 
-        PromptAuditResult audit = auditParser.parse(assistant);
-        if (audit.isInvalid()) {
-            String detail = audit.error() != null ? audit.error() : "invalid LLM response";
-            return new PromptSimulateResponseDto(
-                    false, false, null, null, assistant,
-                    "LLM response parse failed: " + detail,
-                    "category", null, null, null, null, null, false, null);
+            PromptAuditResult audit = auditParser.parse(assistant);
+            if (audit.isInvalid()) {
+                String detail = audit.error() != null ? audit.error() : "invalid LLM response";
+                return new PromptSimulateResponseDto(
+                        false, false, null, null, assistant,
+                        "LLM response parse failed: " + detail,
+                        "category", null, null, null, null, null, false, null);
+            }
+            if (audit.hitRule()) {
+                fallbackAudit = audit;
+                fallbackAssistant = assistant;
+            } else if (fallbackAudit == null) {
+                fallbackAudit = audit;
+                fallbackAssistant = assistant;
+            }
+            boolean mapped = false;
+            PromptCategoryResolver.ResolvedCategory match =
+                    categoryResolver.resolve(audit.reason(), audit.triggeredId());
+            if (match != null) {
+                mapped = ruleId.equals(match.ruleId());
+            }
+            if (audit.hitRule() && mapped) {
+                return new PromptSimulateResponseDto(
+                        true, true, audit.triggeredId(), audit.reason(), assistant, null,
+                        "category", null, null, null, null, null, false, null);
+            }
         }
-        boolean mapped = false;
-        PromptCategoryResolver.ResolvedCategory match =
-                categoryResolver.resolve(audit.reason(), audit.triggeredId());
-        if (match != null) {
-            mapped = ruleId.equals(match.ruleId());
-        }
-        boolean hit = audit.hitRule() && mapped;
         return new PromptSimulateResponseDto(
-                hit, audit.hitRule(), audit.triggeredId(), audit.reason(), assistant, null,
+                false,
+                fallbackAudit != null && fallbackAudit.hitRule(),
+                fallbackAudit != null ? fallbackAudit.triggeredId() : null,
+                fallbackAudit != null ? fallbackAudit.reason() : null,
+                fallbackAssistant,
+                null,
                 "category", null, null, null, null, null, false, null);
     }
 

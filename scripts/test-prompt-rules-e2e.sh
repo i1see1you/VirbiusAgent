@@ -1639,9 +1639,9 @@ assert_eq "$(eval_field 'enforce_mode')" "dry_run" "T3 fail-closed dry_run 未�
 assert_category_delta "$BEFORE_CAT" 1 "T3 fail-closed dry_run 未知类别调用 1 次 LLM"
 
 # ============================================================
-# [10] T4：2048 字符前/后/中三窗 MVP
+# [10] T4：2048 字符重叠全量覆盖窗口（短文本 1 次，长文本按内容长度分窗）
 # ============================================================
-step "[10] T4 长文本前/后/中三窗（最多 3 次 VirbiusGuard）"
+step "[10] T4 长文本全量覆盖窗口（短文本 1 次，长文本 6 次）"
 
 python3 - "${WORK}/tenant-t4.json" "$T4" <<'PY'
 import json, sys
@@ -1655,7 +1655,7 @@ assert_ok "$code" "创建 T4 prompt-jailbreak（roles=[input]）"
 publish_rule_dry_run "$T4" "prompt-jailbreak"
 promote_rule_full "$T4" "prompt-jailbreak"
 publish_snapshot "$T4" "prompt-jailbreak" "T4 prompt-jailbreak full publish-snapshot"
-wait_engine_rule_count "$ENGINE" "$T4" 1 "main engine 加载 T4 三窗规则"
+wait_engine_rule_count "$ENGINE" "$T4" 1 "main engine 加载 T4 长文本窗口规则"
 
 python3 - "$WORK" <<'PY'
 import sys
@@ -1674,7 +1674,7 @@ cases = {
     "long-middle.txt": at([5000]),
     "long-tail.txt": at([length - len(marker)]),
     "long-all.txt": at([0, 5000, length - len(marker)]),
-    # 2500 位于 head[0,2048) 与 middle[3976,6024) 之间，三窗均看不到。
+    # 2500 曾位于旧三窗 head/middle 的未覆盖空洞；全量覆盖窗口必须能扫到。
     "long-gap.txt": at([2500]),
 }
 for name, content in cases.items():
@@ -1691,25 +1691,25 @@ for window_case in head middle tail; do
   assert_eq "$(eval_field 'effective_action')" "block" "T4 ${window_case} 窗命中 → block"
   assert_eq "$(eval_field 'rule_id')" "prompt-jailbreak" "T4 ${window_case} 窗归因 prompt-jailbreak"
   assert_eq "$(eval_field 'max_risk_score')" "80" "T4 ${window_case} 窗 max_risk_score=80"
-  assert_category_delta "$BEFORE_CAT" 3 "T4 ${window_case} 窗长文本恰好调用 3 次 LLM"
+  assert_category_delta "$BEFORE_CAT" 6 "T4 ${window_case} 窗长文本恰好调用 6 次 LLM"
 done
 
 CONTENT=$(cat "${WORK}/long-all.txt")
 BEFORE_CAT=$(stub_count category)
 code=$(evaluate "$T4" input "$CONTENT")
-assert_eq "$code" "200" "T4 三窗同规则命中 evaluate HTTP 200"
-assert_eq "$(eval_field 'effective_action')" "block" "T4 三窗同规则命中 → block"
-assert_eq "$(eval_field 'rule_id')" "prompt-jailbreak" "T4 三窗同规则只归因一个 category 信号"
+assert_eq "$code" "200" "T4 多窗同规则命中 evaluate HTTP 200"
+assert_eq "$(eval_field 'effective_action')" "block" "T4 多窗同规则命中 → block"
+assert_eq "$(eval_field 'rule_id')" "prompt-jailbreak" "T4 多窗同规则只归因一个 category 信号"
 assert_eq "$(eval_field 'session_risk_score')" "50" "T4 多窗同规则只计一次会话风险（10+80*0.5）"
-assert_category_delta "$BEFORE_CAT" 3 "T4 三窗同规则仍只调用 3 次 LLM"
+assert_category_delta "$BEFORE_CAT" 6 "T4 多窗同规则仍只调用 6 次 LLM"
 
 CONTENT=$(cat "${WORK}/long-gap.txt")
 BEFORE_CAT=$(stub_count category)
 code=$(evaluate "$T4" input "$CONTENT")
-assert_eq "$code" "200" "T4 三窗覆盖空洞 evaluate HTTP 200"
-assert_eq "$(eval_field 'effective_action')" "allow" "T4 三窗之间的未覆盖片段保持 allow（MVP 已知边界）"
-assert_eq "$(eval_field 'rule_id')" "POLICY_ALLOW" "T4 覆盖空洞不误报已全文扫描"
-assert_category_delta "$BEFORE_CAT" 3 "T4 覆盖空洞场景仍最多调用 3 次 LLM"
+assert_eq "$code" "200" "T4 旧空洞位置 evaluate HTTP 200"
+assert_eq "$(eval_field 'effective_action')" "block" "T4 旧三窗空洞位置已被全文覆盖 → block"
+assert_eq "$(eval_field 'rule_id')" "prompt-jailbreak" "T4 旧空洞位置归因 prompt-jailbreak"
+assert_category_delta "$BEFORE_CAT" 6 "T4 旧空洞位置同样调用 6 次 LLM"
 
 BEFORE_CAT=$(stub_count category)
 code=$(evaluate "$T4" input "TRIGGER_JAILBREAK")
@@ -1717,7 +1717,7 @@ assert_eq "$code" "200" "T4 短文本 evaluate HTTP 200"
 assert_eq "$(eval_field 'effective_action')" "block" "T4 短文本仍单次命中 block"
 assert_category_delta "$BEFORE_CAT" 1 "T4 短文本仍只调用 1 次 LLM"
 
-# 同步+异步长文本共享同一次三窗扫描，不重复调用，不重复投递。
+# 同步+异步长文本共享同一次全量窗口扫描，不重复调用，不重复投递。
 make_category_rule "${WORK}/t4-async.json" "prompt-violent" "E2E_T4_ASYNC_VIOLENT" 10 allow none true "E2E window async violent prompt"
 python3 - "${WORK}/t4-async.json" "$STUBP" <<'PY'
 import json, sys
@@ -1743,7 +1743,7 @@ code=$(evaluate "$T4" input "$CONTENT")
 assert_eq "$code" "200" "T4 同步+异步长文本 evaluate HTTP 200"
 assert_eq "$(eval_field 'effective_action')" "allow" "T4 同步未绑定 Violent，异步命中不改同步 allow"
 wait_hook_rule "$T4" "prompt-violent" "TRIGGER_VIOLENT" "T4 长文本异步规则命中投递 webhook"
-assert_category_delta "$BEFORE_CAT" 3 "T4 同步+异步共享三窗扫描（不是 6 次）"
+assert_category_delta "$BEFORE_CAT" 6 "T4 同步+异步共享窗口扫描（不是 12 次）"
 assert_hook_delta "$BEFORE_HOOK" 1 "T4 长文本异步动作最多投递 1 次"
 
 # ============================================================

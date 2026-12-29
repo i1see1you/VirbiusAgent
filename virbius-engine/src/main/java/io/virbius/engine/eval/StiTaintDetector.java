@@ -24,7 +24,7 @@ import org.springframework.stereotype.Component;
  *   <li><b>LLM detection</b>: VirbiusGuard (virbiusguard) model for semantic injection detection</li>
  * </ol>
  *
- * <p>Only configured {@code taint-block-categories} (default Jailbreak, Agent Tool Misuse)
+ * <p>Only configured {@code taint-block-categories} (default Jailbreak)
  * block as indirect injection; the remaining safety labels (e.g. PII) are allowed — PII is
  * DLP/masking's job. Cost control is achieved by skipping LLM invocation for short, low-risk,
  * non-external tool results. External-data tools (read/retrieval tools, extendable via

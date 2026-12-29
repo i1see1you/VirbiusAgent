@@ -51,6 +51,15 @@ class GuardDetectPropertiesTest {
                 .taintMinContentLength());
     }
 
+    @Test
+    void taintBlockCategoriesDefaultsToJailbreakOnlyAndAllowsExplicitOverride() {
+        assertEquals(java.util.List.of("Jailbreak"),
+                bind(Map.of("virbius.guard-detect.taint-enabled", "true")).taintBlockCategories());
+        assertEquals(java.util.List.of("Jailbreak", "Agent Tool Misuse"),
+                bind(Map.of("virbius.guard-detect.taint-block-categories", "Jailbreak,Agent Tool Misuse"))
+                        .taintBlockCategories());
+    }
+
     private static GuardDetectProperties bind(Map<String, String> values) {
         return new Binder(new MapConfigurationPropertySource(values))
                 .bind("virbius.guard-detect", GuardDetectProperties.class)

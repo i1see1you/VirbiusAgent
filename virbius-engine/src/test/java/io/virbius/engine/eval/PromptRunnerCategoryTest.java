@@ -338,7 +338,7 @@ class PromptRunnerCategoryTest {
     }
 
     @Test
-    void longPromptScansHeadTailThenMiddleWithAtMostThreeCalls() {
+    void longPromptTilesFullCoverageWindowsWithoutGaps() {
         when(cache.rulesForTenant("default"))
                 .thenReturn(List.of(categoryRule("prompt-jailbreak", false)));
         when(llmClient.completeDetail(any(), any())).thenReturn(clean());
@@ -347,9 +347,9 @@ class PromptRunnerCategoryTest {
         assertTrue(runner(true, false, 8).run("default", ctx(content)).isEmpty());
 
         ArgumentCaptor<String> scanned = ArgumentCaptor.forClass(String.class);
-        verify(llmClient, times(3)).completeDetail(any(), scanned.capture());
+        verify(llmClient, times(4)).completeDetail(any(), scanned.capture());
         assertEquals(
-                List.of("abcdefgh", "stuvwxyz", "jklmnopq"),
+                List.of("abcdefgh", "ijklmnop", "qrstuvwx", "stuvwxyz"),
                 scanned.getAllValues());
         assertEquals(
                 1.0,
@@ -358,6 +358,23 @@ class PromptRunnerCategoryTest {
                         .tag("decision", "clean_skipped")
                         .counter()
                         .count());
+    }
+
+    @Test
+    void longPromptFindsPayloadInFormerThreeWindowGap() {
+        when(cache.rulesForTenant("default"))
+                .thenReturn(List.of(categoryRule("prompt-jailbreak", false)));
+        when(llmClient.completeDetail(any(), any())).thenAnswer(invocation -> {
+            String scanned = invocation.getArgument(1, String.class);
+            return scanned.contains("HIT") ? audit("Jailbreak") : clean();
+        });
+
+        // Position 58 is outside the old head[0,8)/tail[92,100)/middle[46,54) windows.
+        String content = contentWithHitAt(100, 58);
+        List<SignalDto> signals = runner(true, false, 8).run("default", ctx(content));
+
+        assertEquals(1, signals.size());
+        assertEquals("prompt-jailbreak", signals.get(0).ruleId());
     }
 
     @Test
@@ -388,13 +405,13 @@ class PromptRunnerCategoryTest {
             assertEquals(1, signals.size());
             assertEquals("prompt-jailbreak", signals.get(0).ruleId());
         }
-        verify(llmClient, times(9)).completeDetail(any(), any());
+        verify(llmClient, times(12)).completeDetail(any(), any());
 
         List<SignalDto> repeated = runner(true, false, 8)
                 .run("default", ctx("HITaaaaaaaaaHITaaaaaaaaHITaaa"));
         assertEquals(1, repeated.size());
         assertEquals("prompt-jailbreak", repeated.get(0).ruleId());
-        verify(llmClient, times(12)).completeDetail(any(), any());
+        verify(llmClient, times(16)).completeDetail(any(), any());
     }
 
     @Test
@@ -474,7 +491,7 @@ class PromptRunnerCategoryTest {
         });
 
         assertTrue(runner(true, true, 8).run("default", ctx(content)).isEmpty());
-        verify(llmClient, times(3)).completeDetail(any(), any());
+        verify(llmClient, times(4)).completeDetail(any(), any());
         verify(asyncActions, times(1)).executeIfConfigured(any(), any(), any());
 
         when(cache.rulesForTenant("default"))
@@ -496,7 +513,59 @@ class PromptRunnerCategoryTest {
 
         assertEquals(1, signals.size());
         assertEquals("PROMPT_LLM_UNAVAILABLE", signals.get(0).ruleId());
-        verify(llmClient, times(3)).completeDetail(any(), any());
+        verify(llmClient, times(4)).completeDetail(any(), any());
+    }
+
+    @Test
+    void failClosedWinsOverEffectiveAllowHitInAnotherWindow() {
+        RuleEntry allow = rule("prompt-violent", 0, "allow", "full");
+        when(cache.rulesForTenant("default")).thenReturn(List.of(allow));
+        String content = "abcdefghijklmnopqrstuvwxyz";
+        String head = content.substring(0, 8);
+        String tail = content.substring(content.length() - 8);
+        when(llmClient.completeDetail(any(), any())).thenAnswer(invocation -> {
+            String scanned = invocation.getArgument(1, String.class);
+            if (head.equals(scanned)) {
+                return new PromptLlmClient.CompleteResult("", "connection refused");
+            }
+            if (tail.equals(scanned)) {
+                return audit("Violent");
+            }
+            return clean();
+        });
+
+        List<SignalDto> signals = runner(false, false, 8).run("default", ctx(content));
+
+        assertEquals(1, signals.size());
+        assertEquals("PROMPT_LLM_UNAVAILABLE", signals.get(0).ruleId());
+        assertEquals("deny", signals.get(0).intentAction());
+        assertEquals("full", signals.get(0).enforceMode());
+    }
+
+    @Test
+    void failClosedWinsOverDryRunDenyHitInAnotherWindow() {
+        when(cache.rulesForTenant("default"))
+                .thenReturn(List.of(categoryRule(
+                        "prompt-violent", false, "dry_run", 0, Map.of("bind_scope", "global"))));
+        String content = "abcdefghijklmnopqrstuvwxyz";
+        String head = content.substring(0, 8);
+        String tail = content.substring(content.length() - 8);
+        when(llmClient.completeDetail(any(), any())).thenAnswer(invocation -> {
+            String scanned = invocation.getArgument(1, String.class);
+            if (head.equals(scanned)) {
+                return new PromptLlmClient.CompleteResult("", "connection refused");
+            }
+            if (tail.equals(scanned)) {
+                return audit("Violent");
+            }
+            return clean();
+        });
+
+        List<SignalDto> signals = runner(false, false, 8).run("default", ctx(content));
+
+        assertEquals(1, signals.size());
+        assertEquals("PROMPT_LLM_UNAVAILABLE", signals.get(0).ruleId());
+        assertEquals("dry_run", signals.get(0).enforceMode());
     }
 
     private PromptRunner runner(boolean failOpen, boolean runAsyncInline) {

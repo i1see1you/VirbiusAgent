@@ -47,11 +47,9 @@ public class PromptRunner {
             String error,
             AuditFailure failure) {}
 
-    private record CategoryWindow(String kind, int start, int end, String content) {}
+    private record WindowAudit(PromptCategoryWindows.Window window, CategoryAudit audit) {}
 
-    private record WindowAudit(CategoryWindow window, CategoryAudit audit) {}
-
-    /** One bounded head/tail/middle scan shared by sync and async category rules. */
+    /** One full-coverage window scan shared by sync and async category rules. */
     private record CategoryScan(List<WindowAudit> windows) {}
 
     private record RolloutTemplate(String enforceMode, Integer canaryPercent) {}
@@ -182,39 +180,13 @@ public class PromptRunner {
 
     private CategoryScan requestCategoryScan(String content) {
         List<WindowAudit> audits = new ArrayList<>();
-        for (CategoryWindow window : categoryWindows(content)) {
+        for (PromptCategoryWindows.Window window :
+                PromptCategoryWindows.plan(content, llmProps.longPrompt())) {
             log.debug("prompt category window kind={} start={} end={} contentLength={}",
                     window.kind(), window.start(), window.end(), content.length());
             audits.add(new WindowAudit(window, requestCategoryAudit(window.content())));
         }
         return new CategoryScan(List.copyOf(audits));
-    }
-
-    private List<CategoryWindow> categoryWindows(String content) {
-        int windowChars = llmProps.longPrompt().windowChars();
-        int length = content.length();
-        if (length <= windowChars) {
-            return List.of(new CategoryWindow("whole", 0, length, content));
-        }
-        List<CategoryWindow> windows = new ArrayList<>(3);
-        // ponytail: three-window MVP leaves coverage gaps; use a full scan if they are unacceptable.
-        addWindow(windows, new CategoryWindow("head", 0, windowChars, content.substring(0, windowChars)));
-        addWindow(windows, new CategoryWindow(
-                "tail", length - windowChars, length, content.substring(length - windowChars)));
-        int middleStart = (length - windowChars) / 2;
-        int middleEnd = middleStart + windowChars;
-        addWindow(windows, new CategoryWindow(
-                "middle", middleStart, middleEnd, content.substring(middleStart, middleEnd)));
-        return windows;
-    }
-
-    private static void addWindow(List<CategoryWindow> windows, CategoryWindow candidate) {
-        for (CategoryWindow window : windows) {
-            if (window.start() == candidate.start() && window.end() == candidate.end()) {
-                return;
-            }
-        }
-        windows.add(candidate);
     }
 
     private CategoryAudit requestCategoryAudit(String content) {
@@ -306,8 +278,27 @@ public class PromptRunner {
         } else {
             selected = unavailable;
         }
+        // Fail-closed must not be masked by a non-enforced bound hit from
+        // another window (e.g. an allow rule, dry_run observe, or out-of-bucket
+        // canary). Only an effectively enforced deny/challenge may keep its
+        // specific attribution over PROMPT_LLM_UNAVAILABLE.
+        if (synchronous && unavailable != null && !isEffectivelyBlocking(selected, sessionId)) {
+            selected = unavailable;
+        }
         recordLaneDecision(synchronous, selected, failed, knownUnbound, unknownPositive);
         return selected;
+    }
+
+    private static boolean isEffectivelyBlocking(SignalDto signal, String sessionId) {
+        if (signal == null) {
+            return false;
+        }
+        String intent = IntentAction.normalize(signal.intentAction(), (int) signal.score());
+        if (IntentAction.priority(intent) < IntentAction.priority(IntentAction.CHALLENGE)) {
+            return false;
+        }
+        return ActionMerge.isEffectivelyEnforced(
+                signal.enforceMode(), signal.canaryPercent(), sessionId);
     }
 
     private static SignalDto selectBoundSignal(

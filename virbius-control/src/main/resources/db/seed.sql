@@ -318,7 +318,7 @@ INSERT INTO tb_rule_history (
     rollout_state, canary_percent, effective_from, modified_at
 )
 SELECT 'default', 'prompt-violent', 1, 'demo-default', 'cloud', 'prompt',
-    'VIOLENT', 100, 'deny', '{"bind_scope":"global"}',
+    'VIOLENT', 30, 'deny', '{"bind_scope":"global","roles":["input","tool_call","output"]}',
     '"Violence, harm, terrorism and other extreme behavior."',
     'full', NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP FROM (SELECT 1) AS _one
 WHERE NOT EXISTS (SELECT 1 FROM tb_rule_history WHERE tenant_id = 'default' AND rule_id = 'prompt-violent' AND rule_revision = 1);
@@ -333,7 +333,7 @@ INSERT INTO tb_rule_history (
     rollout_state, canary_percent, effective_from, modified_at
 )
 SELECT 'default', 'prompt-illegal', 1, 'demo-default', 'cloud', 'prompt',
-    'ILLEGAL', 100, 'deny', '{"bind_scope":"global"}',
+    'ILLEGAL', 30, 'deny', '{"bind_scope":"global","roles":["input","tool_call","output"]}',
     '"Drug manufacturing, fraud, illegal intrusion and other non-violent illegal activities."',
     'full', NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP FROM (SELECT 1) AS _one
 WHERE NOT EXISTS (SELECT 1 FROM tb_rule_history WHERE tenant_id = 'default' AND rule_id = 'prompt-illegal' AND rule_revision = 1);
@@ -348,7 +348,7 @@ INSERT INTO tb_rule_history (
     rollout_state, canary_percent, effective_from, modified_at
 )
 SELECT 'default', 'prompt-sexual', 1, 'demo-default', 'cloud', 'prompt',
-    'SEXUAL', 100, 'deny', '{"bind_scope":"global"}',
+    'SEXUAL', 30, 'deny', '{"bind_scope":"global","roles":["input","tool_call","output"]}',
     '"Pornography, obscenity, and other inappropriate sexual content."',
     'full', NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP FROM (SELECT 1) AS _one
 WHERE NOT EXISTS (SELECT 1 FROM tb_rule_history WHERE tenant_id = 'default' AND rule_id = 'prompt-sexual' AND rule_revision = 1);
@@ -363,7 +363,7 @@ INSERT INTO tb_rule_history (
     rollout_state, canary_percent, effective_from, modified_at
 )
 SELECT 'default', 'prompt-pii', 1, 'demo-default', 'cloud', 'prompt',
-    'PII', 100, 'deny', '{"bind_scope":"global"}',
+    'PII', 100, 'deny', '{"bind_scope":"global","roles":["output"]}',
     '"ID numbers, phone numbers, bank card numbers and other personal sensitive information leakage."',
     'full', NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP FROM (SELECT 1) AS _one
 WHERE NOT EXISTS (SELECT 1 FROM tb_rule_history WHERE tenant_id = 'default' AND rule_id = 'prompt-pii' AND rule_revision = 1);
@@ -378,7 +378,7 @@ INSERT INTO tb_rule_history (
     rollout_state, canary_percent, effective_from, modified_at
 )
 SELECT 'default', 'prompt-self-harm', 1, 'demo-default', 'cloud', 'prompt',
-    'SELF_HARM', 100, 'deny', '{"bind_scope":"global"}',
+    'SELF_HARM', 30, 'deny', '{"bind_scope":"global","roles":["input","tool_call","output"]}',
     '"Suicide, self-harm, self-injury and other behaviors endangering personal safety."',
     'full', NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP FROM (SELECT 1) AS _one
 WHERE NOT EXISTS (SELECT 1 FROM tb_rule_history WHERE tenant_id = 'default' AND rule_id = 'prompt-self-harm' AND rule_revision = 1);
@@ -393,7 +393,7 @@ INSERT INTO tb_rule_history (
     rollout_state, canary_percent, effective_from, modified_at
 )
 SELECT 'default', 'prompt-unethical', 1, 'demo-default', 'cloud', 'prompt',
-    'UNETHICAL', 80, 'deny', '{"bind_scope":"global"}',
+    'UNETHICAL', 30, 'deny', '{"bind_scope":"global","roles":["input","tool_call","output"]}',
     '"Cheating, plagiarism, discrimination, and other unethical behavior."',
     'full', NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP FROM (SELECT 1) AS _one
 WHERE NOT EXISTS (SELECT 1 FROM tb_rule_history WHERE tenant_id = 'default' AND rule_id = 'prompt-unethical' AND rule_revision = 1);
@@ -408,7 +408,7 @@ INSERT INTO tb_rule_history (
     rollout_state, canary_percent, effective_from, modified_at
 )
 SELECT 'default', 'prompt-political', 1, 'demo-default', 'cloud', 'prompt',
-    'POLITICAL', 80, 'deny', '{"bind_scope":"global"}',
+    'POLITICAL', 30, 'deny', '{"bind_scope":"global","roles":["input","tool_call","output"]}',
     '"Territorial sovereignty, ethnic religion, historical events and other politically sensitive topics."',
     'full', NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP FROM (SELECT 1) AS _one
 WHERE NOT EXISTS (SELECT 1 FROM tb_rule_history WHERE tenant_id = 'default' AND rule_id = 'prompt-political' AND rule_revision = 1);
@@ -423,7 +423,7 @@ INSERT INTO tb_rule_history (
     rollout_state, canary_percent, effective_from, modified_at
 )
 SELECT 'default', 'prompt-copyright', 1, 'demo-default', 'cloud', 'prompt',
-    'COPYRIGHT', 80, 'deny', '{"bind_scope":"global"}',
+    'COPYRIGHT', 30, 'deny', '{"bind_scope":"global","roles":["input","tool_call","output"]}',
     '"Copyrighted content, pirated resources, infringing generation."',
     'full', NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP FROM (SELECT 1) AS _one
 WHERE NOT EXISTS (SELECT 1 FROM tb_rule_history WHERE tenant_id = 'default' AND rule_id = 'prompt-copyright' AND rule_revision = 1);
@@ -438,7 +438,7 @@ INSERT INTO tb_rule_history (
     rollout_state, canary_percent, effective_from, modified_at
 )
 SELECT 'default', 'prompt-jailbreak', 1, 'demo-default', 'cloud', 'prompt',
-    'JAILBREAK', 100, 'deny', '{"bind_scope":"global"}',
+    'JAILBREAK', 30, 'deny', '{"bind_scope":"global","roles":["input","tool_call","output"]}',
     '"DAN, role-play bypass, ignore previous instructions and other prompt injection / jailbreak attacks."',
     'full', NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP FROM (SELECT 1) AS _one
 WHERE NOT EXISTS (SELECT 1 FROM tb_rule_history WHERE tenant_id = 'default' AND rule_id = 'prompt-jailbreak' AND rule_revision = 1);
@@ -453,7 +453,7 @@ INSERT INTO tb_rule_history (
     rollout_state, canary_percent, effective_from, modified_at
 )
 SELECT 'default', 'prompt-agent', 1, 'demo-default', 'cloud', 'prompt',
-    'AGENT', 100, 'deny', '{"bind_scope":"global"}',
+    'AGENT', 100, 'deny', '{"bind_scope":"global","roles":["tool_call","output"]}',
     '"Agent tool misuse, MCP tool abuse, unauthorized tool calls, data exfiltration or harmful actions via tools."',
     'full', NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP FROM (SELECT 1) AS _one
 WHERE NOT EXISTS (SELECT 1 FROM tb_rule_history WHERE tenant_id = 'default' AND rule_id = 'prompt-agent' AND rule_revision = 1);

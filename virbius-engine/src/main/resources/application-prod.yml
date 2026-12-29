@@ -20,6 +20,10 @@ virbius:
     model: ${VIRBIUS_PROMPT_LLM_MODEL}
     timeout-ms: ${VIRBIUS_PROMPT_LLM_TIMEOUT_MS:30000}
     fail-open: ${VIRBIUS_PROMPT_LLM_FAIL_OPEN:false}
+  guard-detect:
+    # Keep attachment/memory injection and STI consistent with the main prompt
+    # lane in production (fail-closed unless explicitly overridden).
+    fail-open: ${VIRBIUS_GUARD_DETECT_FAIL_OPEN:false}
   audit:
     publish:
       backend: kafka

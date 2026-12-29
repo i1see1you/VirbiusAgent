@@ -272,7 +272,7 @@ export default {
   'rules.label-app-ids': '应用 ID',
   'rules.label-bind': '绑定范围',
   'rules.label-roles': '评估角色',
-  'rules.placeholder-roles': '全部角色（input / output / tool_call）',
+  'rules.placeholder-roles': '不限制（默认全部角色：input / output / tool_call）',
   'rules.label-tools': '工具名',
   'rules.label-mcp': 'MCP 服务',
   'rules.label-apps': '应用',

@@ -795,7 +795,7 @@ virbius-control
 
 #### 2.8.7 Prompt 注入检测（prompt runtime 重新定位）
 
-> **当前实现：** 主内容注入检测由 `PromptRunner` 按规则驱动。适用的内置 category 规则共享一次有界扫描：短文本调用 VirbiusGuard 一次，超过 2048 个 Java UTF-16 code unit 的内容按前/后/中三窗最多调用三次（相同切片去重），同步与异步 lane 不重复扫描且各最多输出一个 category 信号；三窗不承诺全文覆盖。没有适用规则时不调用模型。规则可通过与绑定范围正交的 `scope.roles` 限制 `input` / `output` / `tool_call`。原先隐藏的 `PromptInjectionDetector` 主链路调用已移除，仅保留给附件 chunk 和 `/v1/memory/check`。未知正类别在同步路径以 `PROMPT_INJECTION` 兜底，category 风险只按命中规则计一次。推荐规则见 `docs/默认规则清单.md`，系统不会为新 tenant 自动创建。
+> **当前实现：** 主内容注入检测由 `PromptRunner` 按规则驱动。适用的内置 category 规则共享一次全量覆盖扫描：短文本调用 VirbiusGuard 一次，超过 `virbius.prompt-llm.long-prompt.window-chars`（默认 2048 个 Java UTF-16 code unit）的内容按重叠窗口平铺（`overlap-chars` 默认 128），所有窗口的并集覆盖全文，调用次数随内容长度增长，相同切片会去重；同步与异步 lane 不重复扫描且各最多输出一个 category 信号。没有适用规则时不调用模型。规则可通过与绑定范围正交的 `scope.roles` 限制 `input` / `output` / `tool_call`。原先隐藏的 `PromptInjectionDetector` 主链路调用已移除，仅保留给附件 chunk 和 `/v1/memory/check`。未知正类别在同步路径以 `PROMPT_INJECTION` 兜底，category 风险只按命中规则计一次。某个窗口失败进入 fail-closed `PROMPT_LLM_UNAVAILABLE` 时，另一窗口未实际生效的 bound 命中（allow、dry_run、桶外 canary）不能将其掩盖。推荐规则见 `docs/默认规则清单.md`，系统不会为新 tenant 自动创建。
 
 VirbiusLLM 的 `prompt` rule runtime（NL 描述 → 1B 模型判定文本是否违规）是 LLM 内容审核能力。VirbiusAgent **不复用其内容审核语义**，但**复用其基础设施**（规则 CRUD + mlPredict 调用 + 审计），重新定位为**用户输入越狱/注入检测层**。
 

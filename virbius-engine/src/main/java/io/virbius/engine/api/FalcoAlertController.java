@@ -277,6 +277,11 @@ public class FalcoAlertController {
      * has {@code bind_scope=service} and the alert's {@code app_id} is not in
      * the rule's {@code bind_ref.app_ids}, the alert is discarded.
      *
+     * <p>{@code scope.roles} is an evaluate-role filter for prompt rules only
+     * and is intentionally not consulted here: Falco alerts are host-level
+     * process/file/network events, not {@code input}/{@code output}/{@code tool_call}
+     * evaluations.
+     *
      * <p>This mirrors the runtime matching used by the cloud/gateway layers
      * ({@link BindScope#matches}), reusing the same {@link MatchContext} and
      * {@link BindScope} infrastructure. The key difference is the filter
@@ -293,7 +298,7 @@ public class FalcoAlertController {
      * @return {@code true} if the alert should be processed, {@code false} if filtered
      */
     @SuppressWarnings("unchecked")
-    private boolean shouldProcessAlert(String tenantId, String ruleId, String appId) {
+    boolean shouldProcessAlert(String tenantId, String ruleId, String appId) {
         if (ruleId == null || ruleId.isBlank()) {
             return true; // no rule name — fail open
         }

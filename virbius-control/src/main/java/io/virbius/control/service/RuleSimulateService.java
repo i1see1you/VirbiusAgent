@@ -71,7 +71,17 @@ public class RuleSimulateService {
         Map<String, String> headers = stringMap(fixture.get("headers"));
         Map<String, String> query = stringMap(fixture.get("query"));
         Map<String, String> fixtureVars = stringMap(fixture.get("vars"));
-        Map<String, String> vars = fixtureVars;
+        Map<String, String> vars = new LinkedHashMap<>(fixtureVars);
+        if (!vars.containsKey("role") || vars.get("role") == null || vars.get("role").isBlank()) {
+            // Match EvaluateOrchestrator: a missing role is tool_call. Allow the
+            // fixture to opt into input/output either via vars.role or fixture.role.
+            String fixtureRole = str(fixture.get("role"));
+            vars.put(
+                    "role",
+                    fixtureRole != null && !fixtureRole.isBlank()
+                            ? fixtureRole.trim().toLowerCase(Locale.ROOT)
+                            : "tool_call");
+        }
         steps.add(step("vars", true, Map.of("vars", vars)));
 
         String routeUri = str(fixture.get("route_uri"));
