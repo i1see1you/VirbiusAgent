@@ -188,8 +188,9 @@ fi
 [ -x "$PROXY_BIN" ] || { red "proxy binary missing: $PROXY_BIN"; exit 2; }
 
 # Fresh secrets for this run only. Never printed.
-export VIRBIUS_LICENSE_MASTER_KEY="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
-export VIRBIUS_DELEGATED_MASTER_KEY="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
+VIRBIUS_LICENSE_MASTER_KEY="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
+VIRBIUS_DELEGATED_MASTER_KEY="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
+export VIRBIUS_LICENSE_MASTER_KEY VIRBIUS_DELEGATED_MASTER_KEY
 API_KEY_PEPPER="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
 
 # ── tiny HTTP helpers (body lands in $WORK/body) ─────────────────────────────
@@ -213,18 +214,6 @@ api_post_header(){ # $1=url $2=header:value $3=body ; prints HTTP code
   local url="$1" hdr="$2" body="$3"
   curl -s --max-time 30 -o "$WORK/body" -w '%{http_code}' -X POST "$url" \
     -H 'Content-Type: application/json' -H "$hdr" -d "$body"
-}
-
-poll_until(){ # $1=label $2=timeout_secs $3=shell-condition-cmd ; prints 1/0
-  local label="$1" timeout="$2" cond="$3"
-  for _ in $(seq 1 "$((timeout * 2))"); do
-    if eval "$cond" >/dev/null 2>&1; then
-      echo "1"
-      return 0
-    fi
-    sleep 0.5
-  done
-  echo "0"
 }
 
 # Wait until control's decision-bom has an audit event matching ALL key=value pairs.

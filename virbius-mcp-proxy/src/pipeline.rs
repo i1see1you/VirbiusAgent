@@ -696,14 +696,8 @@ impl SecurityPipeline {
                 // 423 is a deterministic kill-switch refusal, never a transient
                 // engine outage: do not retry, do not fail open.
                 if let EngineError::Status(423, _) = &e {
-                    self.audit_tool_call(
-                        session,
-                        tool_name,
-                        "block",
-                        None,
-                        Some("AGENT_KILLED"),
-                    )
-                    .await;
+                    self.audit_tool_call(session, tool_name, "block", None, Some("AGENT_KILLED"))
+                        .await;
                     return PipelineResult::deny(
                         VirbiusErrorCode::AgentKilled,
                         "agent is blocked by the emergency kill switch",

@@ -100,10 +100,7 @@ impl KillSwitchRegistry {
             if state.tenant_id.is_empty() || state.app_id.is_empty() {
                 continue;
             }
-            map.insert(
-                (state.tenant_id.clone(), state.app_id.clone()),
-                state,
-            );
+            map.insert((state.tenant_id.clone(), state.app_id.clone()), state);
         }
         if let Ok(mut guard) = self.states.write() {
             *guard = map;
@@ -156,11 +153,7 @@ impl KillSwitchRegistry {
             .ok()
             .and_then(|g| *g)
             .map(|t| t.elapsed().as_secs());
-        let last_error = self
-            .last_error
-            .read()
-            .ok()
-            .and_then(|g| g.clone());
+        let last_error = self.last_error.read().ok().and_then(|g| g.clone());
         serde_json::json!({
             "enabled": self.enabled,
             "initialised": self.initialised.load(Ordering::Acquire),
@@ -281,7 +274,9 @@ fn fresh_meta(raw: &str) -> bool {
     let Ok(at) = chrono::DateTime::parse_from_rfc3339(ts) else {
         return false;
     };
-    let age = (chrono::Utc::now() - at.with_timezone(&chrono::Utc)).num_seconds().abs();
+    let age = (chrono::Utc::now() - at.with_timezone(&chrono::Utc))
+        .num_seconds()
+        .abs();
     age <= META_MAX_AGE_SECS
 }
 
@@ -349,12 +344,18 @@ mod tests {
 
     #[test]
     fn fresh_meta_rejects_stale_and_malformed() {
-        assert!(fresh_meta(&serde_json::json!({
-            "reconciled_at": chrono::Utc::now().to_rfc3339()
-        }).to_string()));
-        assert!(!fresh_meta(&serde_json::json!({
-            "reconciled_at": (chrono::Utc::now() - chrono::Duration::seconds(120)).to_rfc3339()
-        }).to_string()));
+        assert!(fresh_meta(
+            &serde_json::json!({
+                "reconciled_at": chrono::Utc::now().to_rfc3339()
+            })
+            .to_string()
+        ));
+        assert!(!fresh_meta(
+            &serde_json::json!({
+                "reconciled_at": (chrono::Utc::now() - chrono::Duration::seconds(120)).to_rfc3339()
+            })
+            .to_string()
+        ));
         assert!(!fresh_meta("{}"));
         assert!(!fresh_meta("not json"));
     }
