@@ -453,7 +453,7 @@ INSERT INTO tb_rule_history (
     rollout_state, canary_percent, effective_from, modified_at
 )
 SELECT 'default', 'prompt-agent', 1, 'demo-default', 'cloud', 'prompt',
-    'AGENT', 100, 'deny', '{"bind_scope":"global","roles":["tool_call","output"]}',
+    'AGENT', 100, 'deny', '{"bind_scope":"global","roles":["tool_call"]}',
     '"Agent tool misuse, MCP tool abuse, unauthorized tool calls, data exfiltration or harmful actions via tools."',
     'full', NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP FROM (SELECT 1) AS _one
 WHERE NOT EXISTS (SELECT 1 FROM tb_rule_history WHERE tenant_id = 'default' AND rule_id = 'prompt-agent' AND rule_revision = 1);

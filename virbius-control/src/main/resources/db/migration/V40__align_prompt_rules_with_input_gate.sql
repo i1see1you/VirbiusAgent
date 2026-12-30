@@ -10,7 +10,11 @@
 --   * 8 ordinary categories: risk 30, deny, full, roles input/tool_call/output
 --     (matches the previous PromptInjectionDetector risk delta of 30)
 --   * prompt-pii:   risk 100, deny, full, roles output only
---   * prompt-agent: risk 100, deny, full, roles tool_call + output
+--   * prompt-agent: risk 100, deny, full, roles tool_call only
+--     (role=output is shared by assistant replies and MCP proxy tool-result
+--      review_output; judging Agent Tool Misuse on raw tool returns over-refuses
+--      benign structured data like table lists. Real tool calls stay guarded on
+--      role=tool_call, and indirect injection in tool returns is handled by STI.)
 --
 -- In-place update of the current default revision, per the standing
 -- default-rule procedure (existing rule_id references stay valid). Operators
@@ -46,7 +50,7 @@ UPDATE tb_rule_history
 SET risk_score = 100,
     intent_action = 'deny',
     rollout_state = 'full',
-    scope_json = '{"bind_scope":"global","roles":["tool_call","output"]}',
+    scope_json = '{"bind_scope":"global","roles":["tool_call"]}',
     modified_at = CURRENT_TIMESTAMP
 WHERE tenant_id = 'default'
   AND rule_id = 'prompt-agent'
