@@ -129,6 +129,7 @@ const icons: Record<string, string> = {
   proxy: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h12M4 10h12M4 14h8"/><path d="M14.5 12.5 17 15l-2.5 2.5"/></svg>',
   delegated: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="7" cy="8" r="3.2"/><path d="M9.6 10.4 16.5 17.3m-2.3-2.3 1.7-1.7m-3.7 0 1.7-1.7"/></svg>',
   license: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M5 18V3h10v15l-5-3-5 3z"/></svg>',
+  kill: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M6.5 3h7L17 6.5v7L13.5 17h-7L3 13.5v-7L6.5 3z"/><path d="M7 7l6 6M13 7l-6 6"/></svg>',
   rules: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 3h12v14H4z"/><path d="M7 7h6M7 11h6"/></svg>',
   rollout: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M10 3v12M6 11l4 4 4-4"/><path d="M3 17h14"/></svg>',
   'audit-center': '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="9" cy="9" r="5"/><path d="M13 13l4 4"/></svg>',
@@ -169,7 +170,8 @@ const assetItems = [
   { to: '/tools', name: 'tools', label: 'nav.tools' },
   { to: '/proxy', name: 'proxy', label: 'nav.proxy' },
   { to: '/delegated-credentials', name: 'delegated', label: 'nav.delegated' },
-  { to: '/license', name: 'license', label: 'nav.license' }
+  { to: '/license', name: 'license', label: 'nav.license' },
+  { to: '/kill-switch', name: 'kill', label: 'nav.kill-switch' }
 ];
 const platformItems = [
   { to: '/tenants', name: 'tenants', label: 'nav.tenants' }

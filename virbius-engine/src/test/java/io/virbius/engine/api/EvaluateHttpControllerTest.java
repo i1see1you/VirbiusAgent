@@ -37,7 +37,7 @@ class EvaluateHttpControllerTest {
     @BeforeEach
     void setUp() {
         rateLimiter = new EvaluateRateLimiter(true, 10_000, 100_000, 10_000);
-        controller = new EvaluateHttpController(orchestrator, outputReview, rateLimiter);
+        controller = new EvaluateHttpController(orchestrator, outputReview, rateLimiter, null);
         lenient().when(http.getRemoteAddr()).thenReturn("127.0.0.1");
         lenient().when(orchestrator.evaluate(any())).thenReturn(
                 new EvaluateResponseDto("allow", 0, 0, "POLICY_ALLOW", 0,

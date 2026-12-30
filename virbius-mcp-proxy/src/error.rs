@@ -24,6 +24,7 @@ pub enum VirbiusErrorCode {
     LocalExecBusy = -32019,
     SessionIdentityMismatch = -32020,
     CodeTooLarge = -32021,
+    AgentKilled = -32022,
 }
 
 impl VirbiusErrorCode {
@@ -50,6 +51,7 @@ impl VirbiusErrorCode {
             Self::LocalExecBusy => "local_exec_busy",
             Self::SessionIdentityMismatch => "session_identity_mismatch",
             Self::CodeTooLarge => "code_too_large",
+            Self::AgentKilled => "agent_killed",
         }
     }
 
@@ -70,6 +72,7 @@ impl VirbiusErrorCode {
             | Self::LocalExecNotGranted
             | Self::LocalExecNodeDisabled
             | Self::SessionIdentityMismatch => 403,
+            Self::AgentKilled => 423,
             Self::SchemaViolation | Self::CodeTooLarge => 400,
             Self::RateExceeded | Self::LocalExecBusy => 429,
             Self::SandboxUnavailable => 503,

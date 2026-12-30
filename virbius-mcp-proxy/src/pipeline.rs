@@ -16,6 +16,7 @@ use crate::config::{
     StiReviewConfig, HIGH_RISK_TOOLS,
 };
 use crate::error::VirbiusErrorCode;
+use crate::kill_switch::{KillDecision, KillSwitchRegistry};
 use crate::policy::PolicyRegistry;
 use crate::session::Session;
 
@@ -354,6 +355,8 @@ pub struct SecurityPipeline {
     policies: Arc<PolicyRegistry>,
     /// Evaluate-token manager (P0-min). None = auth disabled (v1 behaviour).
     auth: Option<Arc<crate::auth::TokenManager>>,
+    /// MVP agent kill switch snapshot. None = disabled (unit tests/offline).
+    kill_switch: Option<Arc<KillSwitchRegistry>>,
 }
 
 impl SecurityPipeline {
@@ -380,6 +383,7 @@ impl SecurityPipeline {
             sti,
             policies: Arc::new(PolicyRegistry::empty()),
             auth: None,
+            kill_switch: None,
         }
     }
 
@@ -391,6 +395,11 @@ impl SecurityPipeline {
     /// Enable evaluate-token authentication (P0-min).
     pub fn use_auth(&mut self, auth: Arc<crate::auth::TokenManager>) {
         self.auth = Some(auth);
+    }
+
+    /// Share the kill-switch snapshot polled from Control.
+    pub fn use_kill_switch(&mut self, kill_switch: Arc<KillSwitchRegistry>) {
+        self.kill_switch = Some(kill_switch);
     }
 
     /// Resolve the short-lived bearer token for a session ("" = no auth).
@@ -466,6 +475,37 @@ impl SecurityPipeline {
                 &session.app_id,
             ) {
                 Ok(license) => {
+                    // 1b. MVP kill switch: checked BEFORE allowlist / fast path /
+                    // engine. Keys on the VERIFIED License identity (not on the
+                    // self-reported session tenant), so a forged _meta.tenant_id
+                    // cannot dodge an agent-level block. Fail-closed when the
+                    // snapshot was never initialised.
+                    if let Some(ks) = &self.kill_switch {
+                        let tenant = if license.claims.tenant_id.is_empty() {
+                            &session.tenant_id
+                        } else {
+                            &license.claims.tenant_id
+                        };
+                        let decision = ks.check(tenant, &license.claims.app_id);
+                        if decision.blocked {
+                            self.audit_tool_call(
+                                session,
+                                tool_name,
+                                "block",
+                                None,
+                                Some("AGENT_KILLED"),
+                            )
+                            .await;
+                            let detail = match decision {
+                                KillDecision {
+                                    unavailable: true, ..
+                                } => "agent is blocked: kill switch state unavailable",
+                                _ => "agent is blocked by the emergency kill switch",
+                            };
+                            return PipelineResult::deny(VirbiusErrorCode::AgentKilled, detail);
+                        }
+                    }
+
                     // 2. Edge precheck (allowlist + JSON Schema)
                     let call = ToolCall {
                         tool_name: tool_name.to_string(),
@@ -653,6 +693,22 @@ impl SecurityPipeline {
             }
             Err(e) => {
                 warn!("engine evaluate failed: {e}");
+                // 423 is a deterministic kill-switch refusal, never a transient
+                // engine outage: do not retry, do not fail open.
+                if let EngineError::Status(423, _) = &e {
+                    self.audit_tool_call(
+                        session,
+                        tool_name,
+                        "block",
+                        None,
+                        Some("AGENT_KILLED"),
+                    )
+                    .await;
+                    return PipelineResult::deny(
+                        VirbiusErrorCode::AgentKilled,
+                        "agent is blocked by the emergency kill switch",
+                    );
+                }
                 match decide_engine_failover(tool_name, &pre.sandbox_type, &failover) {
                     FailoverDecision::FailOpen => {
                         self.audit_tool_call(
@@ -1052,6 +1108,178 @@ mod tests {
             OutputReviewConfig::default(),
             StiReviewConfig::default(),
         )
+    }
+
+    fn sign_test_license(tenant: &str, app: &str, tools: &[&str]) -> (String, String) {
+        use base64::Engine;
+        use ed25519_dalek::pkcs8::EncodePublicKey;
+        use ed25519_dalek::{Signer, SigningKey};
+        use rand::rngs::OsRng;
+        let signing_key = SigningKey::generate(&mut OsRng);
+        let pub_pem = signing_key
+            .verifying_key()
+            .to_public_key_pem(Default::default())
+            .unwrap();
+        let claims = serde_json::json!({
+            "app_id": app,
+            "tenant_id": tenant,
+            "allowed_tools": tools,
+            "risk_quota": 60,
+            "tool_rate_limit": 50,
+            "exp": 9999999999i64,
+            "iat": 1700000000i64,
+        });
+        let header = "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9";
+        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(serde_json::to_vec(&claims).unwrap());
+        let message = format!("{}.{}", header, payload);
+        let sig = signing_key.sign(message.as_bytes());
+        let jwt = format!(
+            "{}.{}.{}",
+            header,
+            payload,
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sig.to_bytes())
+        );
+        (pub_pem, jwt)
+    }
+
+    #[tokio::test]
+    async fn test_kill_switch_blocks_before_allowlist_and_fast_path() {
+        let (pub_pem, jwt) = sign_test_license("tenant-1", "test-app", &["read_file"]);
+        let audit = Arc::new(AuditSink::new(AuditBackend::Disabled, 1.0, None));
+        let mut pipeline = SecurityPipeline::new(
+            pub_pem,
+            "http://localhost:0",
+            FastPathConfig {
+                enabled: true,
+                warmup_calls: 0,
+                risk_threshold: 30,
+            },
+            FailoverConfig::default(),
+            FallbackPolicy::MinimumPrivilege,
+            audit,
+            OutputReviewConfig::default(),
+            StiReviewConfig::default(),
+        );
+        let ks = Arc::new(KillSwitchRegistry::new(true));
+        ks.apply_snapshot(vec![crate::kill_switch::KillState {
+            tenant_id: "tenant-1".into(),
+            app_id: "test-app".into(),
+            status: "active".into(),
+            version: 2,
+            stop_id: "stop_1".into(),
+        }]);
+        pipeline.use_kill_switch(ks);
+
+        let mut session = make_session();
+        session.tenant_id = "tenant-1".into();
+        session.app_id = "test-app".into();
+        session.license_jwt = jwt;
+        session.tool_call_count = 10;
+        session.allowed_tools = vec!["read_file".into()];
+
+        let result = pipeline
+            .check_tool_call(&session, "read_file", &serde_json::json!({}), None)
+            .await;
+        match result {
+            PipelineResult::Deny { code, .. } => {
+                assert_eq!(code, VirbiusErrorCode::AgentKilled);
+            }
+            other => panic!("expected AgentKilled deny, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_kill_switch_uninitialised_fails_closed() {
+        let (pub_pem, jwt) = sign_test_license("tenant-1", "test-app", &["read_file"]);
+        let audit = Arc::new(AuditSink::new(AuditBackend::Disabled, 1.0, None));
+        let mut pipeline = SecurityPipeline::new(
+            pub_pem,
+            "http://localhost:0",
+            FastPathConfig::default(),
+            FailoverConfig::default(),
+            FallbackPolicy::MinimumPrivilege,
+            audit,
+            OutputReviewConfig::default(),
+            StiReviewConfig::default(),
+        );
+        pipeline.use_kill_switch(Arc::new(KillSwitchRegistry::new(true)));
+        let mut session = make_session();
+        session.tenant_id = "tenant-1".into();
+        session.app_id = "test-app".into();
+        session.license_jwt = jwt;
+        session.allowed_tools = vec!["read_file".into()];
+        let result = pipeline
+            .check_tool_call(&session, "read_file", &serde_json::json!({}), None)
+            .await;
+        match result {
+            PipelineResult::Deny { code, reason, .. } => {
+                assert_eq!(code, VirbiusErrorCode::AgentKilled);
+                assert!(reason.contains("unavailable"));
+            }
+            other => panic!("expected fail-closed deny, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_engine_423_is_deterministic_deny_not_fail_open() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let hits = hits_srv.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = sock.read(&mut buf).await;
+                    hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let resp = "HTTP/1.1 423 Locked\r\nContent-Type: application/json\r\nContent-Length: 30\r\nConnection: close\r\n\r\n{\"reason_code\":\"AGENT_KILLED\"}";
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let (pub_pem, jwt) = sign_test_license("tenant-1", "test-app", &["list_files"]);
+        let audit = Arc::new(AuditSink::new(AuditBackend::Disabled, 1.0, None));
+        let pipeline = SecurityPipeline::new(
+            pub_pem,
+            &format!("http://{addr}/v1/evaluate"),
+            FastPathConfig {
+                enabled: false,
+                warmup_calls: 0,
+                risk_threshold: 30,
+            },
+            FailoverConfig {
+                high_risk_fail_closed: true,
+                low_risk_fail_open: true,
+                engine_timeout_ms: 2000,
+            },
+            FallbackPolicy::MinimumPrivilege,
+            audit,
+            OutputReviewConfig::default(),
+            StiReviewConfig::default(),
+        );
+        let mut session = make_session();
+        session.tenant_id = "tenant-1".into();
+        session.app_id = "test-app".into();
+        session.license_jwt = jwt;
+        session.allowed_tools = vec!["list_files".into()];
+
+        let result = pipeline
+            .check_tool_call(&session, "list_files", &serde_json::json!({}), None)
+            .await;
+        match result {
+            PipelineResult::Deny { code, .. } => {
+                assert_eq!(code, VirbiusErrorCode::AgentKilled);
+            }
+            other => panic!("expected AgentKilled deny, got {other:?}"),
+        }
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]

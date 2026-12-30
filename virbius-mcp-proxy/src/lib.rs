@@ -11,6 +11,7 @@ pub mod config;
 pub mod delegated;
 pub mod egress;
 pub mod error;
+pub mod kill_switch;
 pub mod net_guard;
 pub mod pipeline;
 pub mod policy;

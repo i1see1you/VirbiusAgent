@@ -25,6 +25,12 @@ virbius:
     redis:
       match-cache-ttl-sec: 60
       match-cache-max-entries: 200000
+  kill-switch:
+    enabled: ${VIRBIUS_KILL_SWITCH_ENABLED:true}
+    states-redis-key: virbius:agent-kill:states
+    meta-redis-key: virbius:agent-kill:meta
+    poll-interval-ms: 2000
+    meta-max-age-seconds: 60
   evaluate:
     rate-limit:
       enabled: true

@@ -9,6 +9,7 @@ use virbius_core::EdgeInitConfig;
 use virbius_mcp_proxy::audit::{AuditBackend, AuditSink};
 use virbius_mcp_proxy::config::ProxyConfig;
 use virbius_mcp_proxy::egress::EgressClient;
+use virbius_mcp_proxy::kill_switch::{spawn_poller, KillSwitchRegistry};
 use virbius_mcp_proxy::pipeline::SecurityPipeline;
 use virbius_mcp_proxy::policy::{spawn_subscriber, PolicyRegistry};
 use virbius_mcp_proxy::router;
@@ -107,6 +108,16 @@ async fn main() {
 
     let policies = Arc::new(PolicyRegistry::empty());
 
+    // MVP agent kill switch: enabled when a Redis endpoint is configured and
+    // not explicitly disabled. The poller fails closed until it has seen a
+    // fresh Control heartbeat.
+    let kill_switch_enabled = !cfg.policy_redis_url().is_empty()
+        && std::env::var("VIRBIUS_KILL_SWITCH_ENABLED")
+            .map(|v| !(v == "0" || v.eq_ignore_ascii_case("false")))
+            .unwrap_or(true);
+    let kill_switch = Arc::new(KillSwitchRegistry::new(kill_switch_enabled));
+    spawn_poller(cfg.policy_redis_url().to_string(), kill_switch.clone());
+
     // Create session manager with TTL from config
     let mut session_mgr_inner =
         SessionManager::with_ttl(Duration::from_secs(cfg.proxy.session_ttl_secs));
@@ -182,6 +193,7 @@ async fn main() {
         cfg.security.sti.clone(),
     );
     pipeline_inner.use_policies(policies.clone());
+    pipeline_inner.use_kill_switch(kill_switch.clone());
     // Evaluate-token auth (P0-min): enabled when auth.control_base_url is set.
     let auth_cfg = virbius_mcp_proxy::auth::AuthConfig {
         control_base_url: cfg.auth.control_base_url.clone(),
@@ -285,6 +297,7 @@ async fn main() {
         } else {
             "disabled".to_string()
         },
+        kill_switch,
     });
 
     if listen == "stdio" {

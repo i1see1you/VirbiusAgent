@@ -902,3 +902,36 @@ CREATE TABLE IF NOT EXISTS tb_evaluation_remediation (
     updated_at      TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (tenant_id, report_id, risk_id, plan_id, app_id)
 );
+
+-- Agent kill switch state (V41 mirror for SQLite/dev).
+CREATE TABLE IF NOT EXISTS tb_agent_kill_states (
+    tenant_id   VARCHAR(64)  NOT NULL,
+    app_id      VARCHAR(128) NOT NULL,
+    status      VARCHAR(16)  NOT NULL,
+    version     BIGINT       NOT NULL DEFAULT 0,
+    stop_id     VARCHAR(64)  NOT NULL,
+    reason      VARCHAR(512) NOT NULL,
+    operator_id VARCHAR(128) NOT NULL,
+    updated_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (tenant_id, app_id),
+    CHECK (status IN ('active', 'released'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_tb_agent_kill_states_status
+    ON tb_agent_kill_states (tenant_id, status, updated_at);
+
+-- Agent kill switch operation records (V42 mirror for SQLite/dev).
+CREATE TABLE IF NOT EXISTS tb_agent_kill_events (
+    event_id    VARCHAR(64)  NOT NULL PRIMARY KEY,
+    tenant_id   VARCHAR(64)  NOT NULL,
+    app_id      VARCHAR(128) NOT NULL,
+    stop_id     VARCHAR(64)  NOT NULL,
+    action      VARCHAR(16)  NOT NULL,
+    reason      VARCHAR(512) NOT NULL,
+    operator_id VARCHAR(128) NOT NULL,
+    created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CHECK (action IN ('kill', 'release'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_tb_agent_kill_events_tenant_time
+    ON tb_agent_kill_events (tenant_id, created_at);

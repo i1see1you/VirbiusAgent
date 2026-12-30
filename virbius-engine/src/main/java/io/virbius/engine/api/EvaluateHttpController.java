@@ -46,14 +46,17 @@ public class EvaluateHttpController {
     private final EvaluateOrchestrator orchestrator;
     private final OutputReviewService outputReview;
     private final EvaluateRateLimiter rateLimiter;
+    private final io.virbius.engine.auth.AgentKillSwitchCache killSwitch;
 
     public EvaluateHttpController(
             EvaluateOrchestrator orchestrator,
             OutputReviewService outputReview,
-            EvaluateRateLimiter rateLimiter) {
+            EvaluateRateLimiter rateLimiter,
+            io.virbius.engine.auth.AgentKillSwitchCache killSwitch) {
         this.orchestrator = orchestrator;
         this.outputReview = outputReview;
         this.rateLimiter = rateLimiter;
+        this.killSwitch = killSwitch;
     }
 
     @PostMapping("/v1/evaluate")
@@ -86,6 +89,31 @@ public class EvaluateHttpController {
             request = withVerifiedSubject(request, subject);
         }
 
+        // Service tokens may carry no tenant/app of their own; check the
+        // effective request target too so a cross-tenant service token cannot
+        // bypass an agent-level block. Agent tokens were already checked by
+        // EvaluateAuthFilter, and this second check is harmless.
+        if (killSwitch != null) {
+            String targetTenant = request.tenantId();
+            String targetApp = null;
+            if (subject != null) {
+                boolean serviceToken = subject.subject() != null
+                        && subject.subject().startsWith("service:");
+                if (!serviceToken) {
+                    targetTenant = subject.tenantId();
+                    targetApp = subject.appId();
+                }
+            }
+            if (targetApp == null && request.vars() != null) {
+                targetApp = request.vars().get("app_id");
+            }
+            io.virbius.engine.auth.AgentKillSwitchCache.KillDecision killed =
+                    killSwitch.check(targetTenant, targetApp);
+            if (killed.blocked()) {
+                return killResponse(killed);
+            }
+        }
+
         java.util.Optional<Duration> limited = rateLimiter.check(
                 subject != null ? subject.agentAid() : request.sessionId(),
                 clientIp(http), request.traceId(), request.streamChunk(), subject != null);
@@ -113,9 +141,16 @@ public class EvaluateHttpController {
 
     /** P1.3: LLM-based injection detection endpoint for memory writes. */
     @PostMapping("/v1/memory/check")
-    public io.virbius.engine.eval.MemoryCheckResponseDto checkMemory(
+    public ResponseEntity<?> checkMemory(
             @RequestBody io.virbius.engine.eval.MemoryCheckRequestDto request) {
-        return orchestrator.checkMemory(request);
+        if (killSwitch != null) {
+            io.virbius.engine.auth.AgentKillSwitchCache.KillDecision killed =
+                    killSwitch.check(request.getTenantId(), request.getAppId());
+            if (killed.blocked()) {
+                return killResponse(killed);
+            }
+        }
+        return ResponseEntity.ok(orchestrator.checkMemory(request));
     }
 
     /**
@@ -203,6 +238,18 @@ public class EvaluateHttpController {
         body.put("error", error);
         body.put("reason", reason);
         return ResponseEntity.status(status).body(body);
+    }
+
+    private static ResponseEntity<Map<String, Object>> killResponse(
+            io.virbius.engine.auth.AgentKillSwitchCache.KillDecision killed) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", "agent_killed");
+        body.put("reason_code", "AGENT_KILLED");
+        body.put("reason", killed.reason());
+        if (killed.stopId() != null) {
+            body.put("stop_id", killed.stopId());
+        }
+        return ResponseEntity.status(423).body(body);
     }
 
     private static String clientIp(HttpServletRequest request) {

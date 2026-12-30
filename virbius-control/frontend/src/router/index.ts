@@ -10,6 +10,7 @@ const routes = [
   { path: '/proxy', name: 'proxy', component: () => import('@/views/ProxyPolicyView.vue') },
   { path: '/delegated-credentials', name: 'delegated', component: () => import('@/views/DelegatedCredentialsView.vue') },
   { path: '/license', name: 'license', component: () => import('@/views/LicenseView.vue') },
+  { path: '/kill-switch', name: 'kill-switch', component: () => import('@/views/KillSwitchView.vue') },
   { path: '/rules', name: 'rules', component: () => import('@/views/RulesView.vue') },
   { path: '/rollout', name: 'rollout', component: () => import('@/views/RolloutView.vue') },
   { path: '/audit-center', name: 'audit-center', component: () => import('@/views/AuditCenterView.vue') },

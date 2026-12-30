@@ -35,7 +35,7 @@ class EvaluateHttpControllerAuthTest {
     @BeforeEach
     void setUp() {
         EvaluateRateLimiter limiter = new EvaluateRateLimiter(true, 10_000, 100_000, 10_000);
-        controller = new EvaluateHttpController(orchestrator, outputReview, limiter);
+        controller = new EvaluateHttpController(orchestrator, outputReview, limiter, null);
         lenient().when(orchestrator.evaluate(any())).thenReturn(
                 new EvaluateResponseDto("allow", 0, 0, "POLICY_ALLOW", 0,
                         "POLICY_ALLOW", "tr", false, "full", null, null));
@@ -152,5 +152,25 @@ class EvaluateHttpControllerAuthTest {
         ResponseEntity<?> resp = controller.evaluate(
                 request("default", "output", "chat_completion", "s1", 100), reqWith(null));
         assertEquals(200, resp.getStatusCode().value());
+    }
+
+    @Test
+    void serviceTokenTargetIsBlockedByKillSwitch() {
+        io.virbius.engine.auth.AgentKillSwitchCache cache =
+                new io.virbius.engine.auth.AgentKillSwitchCache(
+                        null, true, "states", "meta", 60);
+        cache.applySnapshot(Map.of(
+                "tenant-x|app-1", new io.virbius.engine.auth.AgentKillSwitchCache.KillState(
+                        "tenant-x", "app-1", "active", 2, "stop_1")), true);
+        EvaluateRateLimiter limiter = new EvaluateRateLimiter(true, 10_000, 100_000, 10_000);
+        EvaluateHttpController withKill =
+                new EvaluateHttpController(orchestrator, outputReview, limiter, cache);
+        ResponseEntity<?> resp = withKill.evaluate(
+                request("tenant-x", "output", "chat_completion", "s1", 100),
+                reqWith(service("control-simulate")));
+        assertEquals(423, resp.getStatusCode().value());
+        Map<?, ?> body = (Map<?, ?>) resp.getBody();
+        assertEquals("AGENT_KILLED", body.get("reason_code"));
+        assertEquals("stop_1", body.get("stop_id"));
     }
 }

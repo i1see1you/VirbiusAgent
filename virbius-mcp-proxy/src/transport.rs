@@ -140,6 +140,7 @@ pub struct StatusInfo {
     pub auth_control_url: String,
     pub audit_backend: String,
     pub trace_backend: String,
+    pub kill_switch: Arc<crate::kill_switch::KillSwitchRegistry>,
 }
 
 /// Shared state for the axum HTTP server, passed to all handlers via `State`.
@@ -255,6 +256,7 @@ async fn handle_status(State(state): State<AppState>) -> impl IntoResponse {
         },
         "audit_backend": s.audit_backend,
         "trace_backend": s.trace_backend,
+        "kill_switch": s.kill_switch.status_json(),
         "sessions_active": state.session_mgr.len(),
         "fallback_license": license,
         "recent_decisions": crate::audit::recent_decisions(),

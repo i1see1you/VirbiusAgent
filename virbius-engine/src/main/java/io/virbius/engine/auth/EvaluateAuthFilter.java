@@ -50,6 +50,7 @@ public class EvaluateAuthFilter extends OncePerRequestFilter {
 
     private final TrustedIssuerRegistry issuers;
     private final RevocationCache revocations;
+    private final AgentKillSwitchCache killSwitch;
 
     private final boolean enabled;
     private final String bootstrapPemFile;
@@ -62,12 +63,14 @@ public class EvaluateAuthFilter extends OncePerRequestFilter {
     public EvaluateAuthFilter(
             TrustedIssuerRegistry issuers,
             RevocationCache revocations,
+            AgentKillSwitchCache killSwitch,
             @Value("${virbius.evaluate.auth.enabled:true}") boolean enabled,
             @Value("${virbius.evaluate.auth.bootstrap-pem-file:}") String bootstrapPemFile,
             @Value("${virbius.evaluate.auth.bootstrap-kid:}") String bootstrapKid,
             @Value("${virbius.evaluate.rate-limit.per-ip-per-min:600}") long preAuthIpPerMin) {
         this.issuers = issuers;
         this.revocations = revocations;
+        this.killSwitch = killSwitch;
         this.enabled = enabled;
         this.bootstrapPemFile = bootstrapPemFile;
         this.bootstrapKid = bootstrapKid;
@@ -148,6 +151,18 @@ public class EvaluateAuthFilter extends OncePerRequestFilter {
             return;
         }
 
+        // Emergency block (MVP kill switch): checked after identity verification
+        // and before any pipeline/allowlist/challenge logic. Fail-closed when the
+        // kill-switch snapshot was never initialised.
+        if (killSwitch != null) {
+            AgentKillSwitchCache.KillDecision killed =
+                    killSwitch.check(claims.tenantId(), claims.appId());
+            if (killed.blocked()) {
+                writeKilled(response, killed);
+                return;
+            }
+        }
+
         // sid binding: a sid-bound token is valid ONLY for that session (N3).
         if (claims.sid() != null && !claims.sid().isBlank()) {
             String requestSession = request.getParameter("session_id");
@@ -192,6 +207,21 @@ public class EvaluateAuthFilter extends OncePerRequestFilter {
     private static void writeUnauthorized(HttpServletResponse response, String reason) throws IOException {
         response.setStatus(401);
         writeError(response, "unauthorized", reason);
+    }
+
+    private static void writeKilled(
+            HttpServletResponse response, AgentKillSwitchCache.KillDecision killed) throws IOException {
+        response.setStatus(423);
+        response.setContentType("application/json");
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", "agent_killed");
+        body.put("reason_code", "AGENT_KILLED");
+        body.put("reason", killed.reason());
+        if (killed.stopId() != null) {
+            body.put("stop_id", killed.stopId());
+        }
+        body.put("timestamp", java.time.Instant.now().toString());
+        response.getWriter().write(jsonOf(body));
     }
 
     private static void writeError(
