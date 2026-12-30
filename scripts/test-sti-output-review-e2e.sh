@@ -125,6 +125,8 @@ socketserver.TCPServer.allow_reuse_address = True
 ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 PY
 "$PY" "$OA_WORK/mock_llm.py" "$MOCK_LLM_PORT" > "$OA_LOGS/mock-llm.log" 2>&1 &
+# read indirectly via ${!v} in cleanup_all
+# shellcheck disable=SC2034
 MOCK_LLM_PID=$!
 for _ in $(seq 1 20); do nc -z 127.0.0.1 "$MOCK_LLM_PORT" 2>/dev/null && break; sleep 0.3; done
 nc -z 127.0.0.1 "$MOCK_LLM_PORT" 2>/dev/null || { red "mock LLM failed to start"; tail -20 "$OA_LOGS/mock-llm.log"; exit 2; }
@@ -264,6 +266,8 @@ class H(BaseHTTPRequestHandler):
 ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 PY
 "$PY" "$OA_WORK/mock_fail_engine.py" "$MOCK_FAIL_PORT" > "$OA_LOGS/mock-fail-engine.log" 2>&1 &
+# read indirectly via ${!v} in cleanup_all
+# shellcheck disable=SC2034
 MOCK_FAIL_PID=$!
 for _ in $(seq 1 20); do nc -z 127.0.0.1 "$MOCK_FAIL_PORT" 2>/dev/null && break; sleep 0.3; done
 nc -z 127.0.0.1 "$MOCK_FAIL_PORT" 2>/dev/null || { red "mock fail engine failed to start"; tail -20 "$OA_LOGS/mock-fail-engine.log"; exit 2; }
